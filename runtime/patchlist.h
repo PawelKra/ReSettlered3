@@ -23,6 +23,9 @@ typedef enum {
     P_MINE_PRIORITY,
     P_HOUSE_GATHER,
     P_MARKET_PROD_ONLY,
+    P_AUTO_PAUSE,
+    P_HUD_BAR,
+    P_MENU_BACKDROP,
     P_COUNT
 } PatchId;
 
@@ -77,6 +80,12 @@ static const PatchDef patch_defs[P_COUNT] = {
     [P_HOUSE_GATHER] = {"house_gather", 1, PATCH_COMFORT},
     /* markets & landing places pull from production buildings only, not storages (patches/s3_modern.c) */
     [P_MARKET_PROD_ONLY] = {"market_prod_only", 1, PATCH_COMFORT},
+    /* automatically pause single-player matches when window loses focus (patches/s3_qol.c) */
+    [P_AUTO_PAUSE] = {"auto_pause", 0, PATCH_COMFORT},
+    /* compact top-right in-game economy & military status bar (patches/s3_qol.c, runtime/video.c) */
+    [P_HUD_BAR] = {"hud_bar", 1, PATCH_COMFORT},
+    /* atmospheric stone backdrop & gold frame around 4:3 menus on widescreen displays (runtime/video.c) */
+    [P_MENU_BACKDROP] = {"menu_backdrop", 1, PATCH_COMFORT},
 };
 
 /* Display resolution and window mode (0 = automatic widescreen width x 768) */
@@ -102,6 +111,11 @@ enum { DISPLAY_FULLSCREEN, DISPLAY_BORDERLESS, DISPLAY_WINDOW };
 #define SET_MAX_BUILDERS "max_builders"
 /* DirectPlay LAN/Internet TCP+UDP port (1024..65535, default 47624) */
 #define SET_MP_PORT "mp_port"
+/* Scaling filter mode: 0=Sharp Pixel, 1=Smooth, 2=Crisp 2x (EPX), 3=Nearest */
+#define SET_SCALE_FILTER "scale_filter"
+enum { SCALE_SHARP_PIXEL, SCALE_SMOOTH, SCALE_CRISP_EPX, SCALE_NEAREST };
+/* Game language ID (0=Auto-detect from game_data, 9=EN, 7=DE, 12=FR, 10=ES, 16=IT, 21=PL) */
+#define SET_LANGUAGE "language"
 
 /* Graphics driver option (retained for compatibility with gpu.c) */
 #define SET_GPU_DRIVER "gpu_driver"

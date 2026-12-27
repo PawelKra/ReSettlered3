@@ -1,7 +1,15 @@
 {
   "sha256": "00a925cfdcfc3349b5d0f3b8a4c312f01b813e363b4464f6f3d6de17804d950b",
+  "sha256_alt": [
+    "87b16b62ed7a0fc3ac2f9563043fff34140421378d49a225977c8076d644e570"
+  ],
+  "compatible_pe": {
+    "image_base": "0x00400000",
+    "entry_rva": "0x00221bc6",
+    "size_of_image": "0x003ed000"
+  },
   "notes": {
-    "module": "S3.EXE 1.60 from GOG The Settlers 3 Ultimate Collection; VC6, statically linked CRT, fixed at 0x400000"
+    "module": "S3.EXE 1.60 from GOG The Settlers 3 Ultimate Collection (all languages) and compatible 1.60 Gold/CD builds; VC6, statically linked CRT, fixed at 0x400000"
   },
   "extra_entries": [
     "0x0040a7e0",

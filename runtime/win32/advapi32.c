@@ -1,9 +1,12 @@
 /* ADVAPI32: the registry in memory, seeded with what the GOG installer writes (Path
  * is the guest root), and the user name; changes last until the game exits. */
+#include <ctype.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "patchlist.h"
 #include "rt.h"
 
 #define HKEY_CLASSES_ROOT 0x80000000u
@@ -162,12 +165,102 @@ static void reg_save(void)
     rename(tmp, path);
 }
 
+static int lang_id_from_name(const char *s)
+{
+    if (!s) return 0;
+    if (strstr(s, "German") || strstr(s, "Deutsch") || strstr(s, "de-DE")) return 7;
+    if (strstr(s, "French") || strstr(s, "Francais") || strstr(s, "fr-FR")) return 12;
+    if (strstr(s, "Spanish") || strstr(s, "Espanol") || strstr(s, "es-ES")) return 10;
+    if (strstr(s, "Italian") || strstr(s, "Italiano") || strstr(s, "it-IT")) return 16;
+    if (strstr(s, "Polish") || strstr(s, "Polski") || strstr(s, "pl-PL")) return 21;
+    if (strstr(s, "Korean") || strstr(s, "ko-KR")) return 18;
+    if (strstr(s, "Japanese") || strstr(s, "ja-JP")) return 17;
+    if (strstr(s, "English") || strstr(s, "en-US") || strstr(s, "en-GB")) return 9;
+    return 0;
+}
+
+static const char *lang_name_for_id(int id)
+{
+    switch (id) {
+    case 7:  return "Deutsch";
+    case 9:  return "English";
+    case 10: return "Espanol";
+    case 12: return "Francais";
+    case 16: return "Italiano";
+    case 17: return "Japanese";
+    case 18: return "Korean";
+    case 21: return "Polski";
+    default: return "Custom";
+    }
+}
+
+/* Auto-detect Settlers III language from settings.ini override, GOG regs.cmd, or goggame-*.info */
+int advapi32_detect_language(void)
+{
+    int cfg = settings_get(SET_LANGUAGE, 0);
+    if (cfg > 0)
+        return cfg;
+    if (!opt.game_dir || !opt.game_dir[0])
+        return 9;
+
+    /* 1. Parse GOG regs.cmd if present: /v "Language" /t REG_DWORD /d <N> */
+    char path[VFS_HOST_MAX];
+    snprintf(path, sizeof path, "%s/regs.cmd", opt.game_dir);
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        char line[512];
+        while (fgets(line, sizeof line, f)) {
+            if (strstr(line, "\"Language\"") && strstr(line, "REG_DWORD")) {
+                const char *d = strstr(line, "/d ");
+                if (d) {
+                    int v = atoi(d + 3);
+                    if (v > 0 && v < 64) {
+                        fclose(f);
+                        return v;
+                    }
+                }
+            }
+        }
+        fclose(f);
+    }
+
+    /* 2. Inspect goggame-*.info ("language": "German" / "Polish" / etc.) */
+    DIR *dir = opendir(opt.game_dir);
+    if (dir) {
+        for (struct dirent *e; (e = readdir(dir));) {
+            size_t len = strlen(e->d_name);
+            if (strncasecmp(e->d_name, "goggame-", 8) == 0 && len > 5 &&
+                strcasecmp(e->d_name + len - 5, ".info") == 0) {
+                snprintf(path, sizeof path, "%s/%s", opt.game_dir, e->d_name);
+                FILE *gf = fopen(path, "rb");
+                if (gf) {
+                    char buf[2048];
+                    size_t n = fread(buf, 1, sizeof buf - 1, gf);
+                    buf[n] = 0;
+                    fclose(gf);
+                    const char *lp = strstr(buf, "\"language\"");
+                    if (lp) {
+                        int v = lang_id_from_name(lp);
+                        if (v > 0) {
+                            closedir(dir);
+                            return v;
+                        }
+                    }
+                }
+            }
+        }
+        closedir(dir);
+    }
+    return 9;
+}
+
 static void seed(void)
 {
     static bool done;
     if (done)
         return;
     done = true;
+    int detected_lang = advapi32_detect_language();
     const char *gen = "HKLM\\Software\\BlueByte\\Siedler3\\1.0\\General";
     set_string(gen, "SingleNumber",
                "0497-2584-2194-4356-23360497-2584-2194-4356-23360497-2584-2194-4356-23360497-2584-2194-4356-2336");
@@ -183,7 +276,7 @@ static void seed(void)
     set_dword(gen, "VideoFormat", 1);
     set_dword(gen, "MessageLevel", 9);
     set_dword(gen, "Intro", 1);
-    set_dword(gen, "Language", 9);
+    set_dword(gen, "Language", (uint32_t)detected_lang);
     set_dword(gen, "Tips&Tricks", 1);
     set_dword(gen, "Plus", 1);
     set_dword(gen, "ClanFlag", 0);
@@ -219,6 +312,15 @@ static void seed(void)
     set_string("HKLM\\Software\\BlueByte\\Siedler3\\1.0\\Patches", "convert", "0");
     set_dword("HKCR\\CLSID\\{0e9f8400-d9a5-11cf-8f4d00804880b189}", "Seed", 0);
     reg_load();
+    int override_lang = settings_get(SET_LANGUAGE, 0);
+    if (override_lang > 0) {
+        set_dword(gen, "Language", (uint32_t)override_lang);
+        rt_log("language: %d (%s, override)", override_lang, lang_name_for_id(override_lang));
+    } else {
+        RegValue *lv = find_value(gen, "Language");
+        int active_lang = (lv && lv->size >= 4) ? (int)lv->data[0] : detected_lang;
+        rt_log("language: %d (%s)", active_lang, lang_name_for_id(active_lang));
+    }
 }
 
 #define KEY_HANDLE_BASE 0x00002000u

@@ -369,9 +369,21 @@ void video_pump(void);
 void video_show_cursor(bool show);
 /* the launcher's Patches page in the game's window until it is left (patches/s4/menu.c) */
 void video_game_menu(void);
+/* Cross-platform primary shortcut modifier: Cmd on macOS, Ctrl on Linux/Windows */
+#ifdef __APPLE__
+#define HOST_MOD_DOWN(mod) (((mod) & SDL_KMOD_GUI) != 0)
+#define HOST_MOD_NAME "Cmd"
+#else
+#define HOST_MOD_DOWN(mod) (((mod) & SDL_KMOD_CTRL) != 0)
+#define HOST_MOD_NAME "Ctrl"
+#endif
+
 void video_apply_vsync(void);
 void video_apply_scaling(void);
 void video_apply_show_fps(void);
+void video_apply_hud_bar(void);
+void video_apply_menu_backdrop(void);
+void video_set_hud_stats(const char *text);
 void video_redraw(void);
 void widescreen_refresh(void);
 /* In-game / main-menu Options modal overlay (options_ui.c) */
@@ -380,9 +392,34 @@ void options_ui_close(void);
 void options_ui_toggle(void);
 bool options_ui_is_open(void);
 bool options_ui_handle_key(int scancode, uint16_t mod, bool down);
+bool options_ui_handle_text(const char *text);
+bool options_ui_handle_wheel(float wy);
 bool options_ui_handle_mouse_move(int x, int y, int view_w, int view_h);
 bool options_ui_handle_mouse_button(int button, bool down, int x, int y, int view_w, int view_h);
-void options_ui_composite_rgb565(uint16_t *frame, int w, int h);    /* the vsync setting on the game window, at once */
+void options_ui_tick(void);
+void options_ui_composite_rgb565(uint16_t *frame, int w, int h);
+/* In-game Community Map Browser (map_browser.c) */
+typedef struct {
+    char path[256];
+    char name[128];
+    uint32_t size;
+    int players;
+    bool installed;
+    bool removable;
+    bool downloading;
+} MapBrowserItem;
+void map_browser_ensure_loaded(void);
+void map_browser_refresh(void);
+void map_browser_install(int index);
+void map_browser_remove(int index);
+void map_browser_install_starter(void);
+uint32_t map_browser_generation(void);
+int map_browser_snapshot(MapBrowserItem *out, int max_out, bool *loading, bool *offline,
+                         char *status, size_t status_sz);
+/* Focus notification hook for auto-pause (patches/s3_qol.c) */
+void qol_on_focus(bool focused);
+/* Language resolution helper (win32/advapi32.c) */
+int advapi32_detect_language(void);
 /* SetCursorPos: the host pointer to a display mode pixel */
 void video_warp_mouse(int x, int y);
 /* ClipCursor(NULL) after a 1x1 drag pin: return the host pointer only if it drifted */

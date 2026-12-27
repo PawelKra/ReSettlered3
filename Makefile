@@ -9,20 +9,30 @@ GEN ?= gen
 BUILD ?= build
 BIN := $(BUILD)/resettlered3
 
+UNAME_S := $(shell uname -s)
+
 ifeq ($(filter -j%,$(MAKEFLAGS)),)
 MAKEFLAGS += -j$(shell sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 1)
 endif
 
 CC ?= cc
+ifeq ($(UNAME_S),Darwin)
 SDK_PATH := $(wildcard /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk)
 ifneq ($(SDK_PATH),)
 SYSROOT := -isysroot $(SDK_PATH)
 endif
+PLATFORM_CFLAGS := $(SYSROOT) -mmacosx-version-min=14.0
+PLATFORM_LIBS :=
+else
+SYSROOT :=
+PLATFORM_CFLAGS :=
+PLATFORM_LIBS := -ldl
+endif
 OPT ?= -O2
 GEN_OPT ?= -O1
 CFLAGS ?= -g
-GEN_CFLAGS := $(SYSROOT) -mmacosx-version-min=14.0 -std=gnu11 -fno-strict-aliasing -fwrapv -MMD -MP
-CFLAGS += $(SYSROOT) -mmacosx-version-min=14.0 -std=gnu11 -fno-strict-aliasing -fwrapv -MMD -MP
+GEN_CFLAGS := $(PLATFORM_CFLAGS) -std=gnu11 -fno-strict-aliasing -fwrapv -MMD -MP
+CFLAGS += $(PLATFORM_CFLAGS) -std=gnu11 -fno-strict-aliasing -fwrapv -MMD -MP
 WARN := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 GEN_WARN := -w
 
@@ -59,7 +69,7 @@ endif
 RT_SRCS := $(wildcard runtime/*.c runtime/win32/*.c patches/*.c) common/pe.c common/sha256.c common/compat.c
 RT_OBJS := $(RT_SRCS:%.c=$(BUILD)/rt/%.o)
 RT_CFLAGS := -Iruntime -Icommon -Ithird_party/stb $(VORBIS_CFLAGS) $(FFMPEG_CFLAGS) $(FREETYPE_CFLAGS)
-LIBS := $(SDL_LIBS) $(VORBIS_LIBS) $(FFMPEG_LIBS) $(FREETYPE_LIBS) -lm -lpthread
+LIBS := $(SDL_LIBS) $(VORBIS_LIBS) $(FFMPEG_LIBS) $(FREETYPE_LIBS) -lm -lpthread $(PLATFORM_LIBS)
 
 BIN2C := $(BUILD)/tools/bin2c
 FONTS := third_party/liberation-fonts/LiberationSans-Regular.ttf third_party/liberation-fonts/LiberationSans-Bold.ttf
@@ -116,7 +126,7 @@ $(BUILD)/fonts.c: $(BIN2C) $(FONTS)
 	mv $@.tmp $@
 
 $(FONT_OBJ): $(BUILD)/fonts.c
-	$(CC) $(OPT) $(SYSROOT) -mmacosx-version-min=14.0 -c -o $@ $<
+	$(CC) $(OPT) $(PLATFORM_CFLAGS) -c -o $@ $<
 
 $(BIN): $(RT_OBJS) $(GEN_OBJS) $(FONT_OBJ) $(BUILD)/rc/recomp/util.o $(BUILD)/rc/recomp/json.o
 	@mkdir -p $(dir $@)

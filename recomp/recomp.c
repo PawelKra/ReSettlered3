@@ -319,17 +319,49 @@ void recomp_run(const char *game_dir, const char *out_dir, const char *config_di
         if (!read_file(path, &m->raw, &m->raw_size))
             rc_fatal("cannot read %s", path);
         sha256_hex(m->raw, m->raw_size, m->sha);
+        char *cfg_path = NULL;
         if (c && c->type == J_STR) {
-            char *cp = path_join(config_dir, c->str);
-            m->cfg = load_json(cp);
-            const Json *sh = json_get(m->cfg, "sha256");
-            if (!sh || sh->type != J_STR || strcmp(sh->str, m->sha))
-                rc_fatal("%s is not the file %s describes (sha256 %s)", path, cp, m->sha);
-            free(cp);
+            cfg_path = path_join(config_dir, c->str);
+            m->cfg = load_json(cfg_path);
         }
         char err[256];
         if (!pe_parse(&m->pe, m->raw, m->raw_size, err, sizeof err))
             rc_fatal("%s: %s", path, err);
+        if (m->cfg) {
+            bool sha_ok = false;
+            const Json *sh = json_get(m->cfg, "sha256");
+            if (sh && sh->type == J_STR && !strcmp(sh->str, m->sha))
+                sha_ok = true;
+            const Json *alts = json_get(m->cfg, "sha256_alt");
+            if (!sha_ok && alts && alts->type == J_ARR) {
+                for (size_t k = 0; k < alts->n; k++) {
+                    if (alts->items[k]->type == J_STR && !strcmp(alts->items[k]->str, m->sha)) {
+                        sha_ok = true;
+                        break;
+                    }
+                }
+            }
+            if (!sha_ok) {
+                const Json *cpe = json_get(m->cfg, "compatible_pe");
+                if (cpe && cpe->type == J_OBJ) {
+                    const Json *ib = json_get(cpe, "image_base");
+                    const Json *er = json_get(cpe, "entry_rva");
+                    const Json *sz = json_get(cpe, "size_of_image");
+                    if (ib && er && sz &&
+                        m->pe.image_base == cfg_u32(ib) &&
+                        m->pe.entry_rva == cfg_u32(er) &&
+                        m->pe.size_of_image == cfg_u32(sz)) {
+                        printf("note: %s matches 1.60 PE layout (entry 0x%x, size 0x%x) with alternate sha256 %.16s...\n",
+                               m->name, m->pe.entry_rva, m->pe.size_of_image, m->sha);
+                        sha_ok = true;
+                    }
+                }
+            }
+            if (!sha_ok)
+                rc_fatal("%s is not a supported Settlers III 1.60 binary for %s (sha256 %s, entry 0x%x, size 0x%x)",
+                         path, cfg_path, m->sha, m->pe.entry_rva, m->pe.size_of_image);
+        }
+        free(cfg_path);
         m->base = choose_base(mods, i, m);
         m->mem = xmalloc(m->pe.size_of_image);
         if (!pe_map(&m->pe, m->mem, m->base, err, sizeof err))

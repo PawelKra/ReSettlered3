@@ -79,16 +79,41 @@ struct SourceValidation {
 enum SystemInspector {
     static let expectedS3Sha256 = "00a925cfdcfc3349b5d0f3b8a4c312f01b813e363b4464f6f3d6de17804d950b"
 
-    static func expectedHash(resourcesURL: URL?) -> String {
+    static func acceptedHashes(resourcesURL: URL?) -> [String] {
+        var list = [expectedS3Sha256, "87b16b62ed7a0fc3ac2f9563043fff34140421378d49a225977c8076d644e570"]
         if let res = resourcesURL {
             let cfg = res.appendingPathComponent("config/s3-gog-1.60.json")
             if let data = try? Data(contentsOf: cfg),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let sha = json["sha256"] as? String, !sha.isEmpty {
-                return sha.lowercased()
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let sha = json["sha256"] as? String, !sha.isEmpty {
+                    list.insert(sha.lowercased(), at: 0)
+                }
+                if let alts = json["sha256_alt"] as? [String] {
+                    list.append(contentsOf: alts.map { $0.lowercased() })
+                }
             }
         }
-        return expectedS3Sha256
+        return list
+    }
+
+    static func peMatches160(fileURL: URL) -> Bool {
+        guard let fh = try? FileHandle(forReadingFrom: fileURL) else { return false }
+        defer { try? fh.close() }
+        let head = fh.readData(ofLength: 4096)
+        guard head.count >= 0x100, head[0] == 0x4d, head[1] == 0x5a else { return false }
+        func u32(_ off: Int) -> UInt32 {
+            return UInt32(head[off]) | (UInt32(head[off + 1]) << 8) |
+                   (UInt32(head[off + 2]) << 16) | (UInt32(head[off + 3]) << 24)
+        }
+        let peOff = Int(u32(0x3c))
+        guard peOff >= 0, peOff + 0x60 <= head.count,
+              head[peOff] == 0x50, head[peOff + 1] == 0x45,
+              head[peOff + 2] == 0, head[peOff + 3] == 0 else { return false }
+        let optOff = peOff + 24
+        let entryRVA = u32(optOff + 16)
+        let imageBase = u32(optOff + 28)
+        let sizeOfImage = u32(optOff + 56)
+        return imageBase == 0x00400000 && entryRVA == 0x00221bc6 && sizeOfImage == 0x003ed000
     }
 
     static func findClang() -> String? {
@@ -232,18 +257,21 @@ enum SystemInspector {
                     error: "No S3.EXE found inside \"\(target.lastPathComponent)\". Pick your extracted Settlers III folder or the GOG setup .exe."
                 )
             }
-            let want = expectedHash(resourcesURL: resourcesURL)
+            let accepted = acceptedHashes(resourcesURL: resourcesURL)
             let got = sha256Hex(fileURL: s3URL) ?? ""
-            if got != want {
+            let matchedKnown = accepted.contains(got)
+            let matchedPE = !matchedKnown && peMatches160(fileURL: s3URL)
+            if !matchedKnown && !matchedPE {
                 return SourceValidation(
                     path: target.path, ok: false, kind: "folder",
                     summary: target.lastPathComponent,
-                    error: "Found S3.EXE, but it doesn't match The Settlers III: Ultimate Collection (GOG 1.60). Expected SHA-256 \(want.prefix(12))…, got \(got.prefix(12))…."
+                    error: "Found S3.EXE, but it doesn't match Settlers III 1.60 (GOG Ultimate Collection / Gold). Got SHA-256 \(got.prefix(12))…."
                 )
             }
+            let badge = matchedKnown ? "GOG 1.60" : "1.60 compatible"
             return SourceValidation(
                 path: target.path, ok: true, kind: "folder",
-                summary: "\(target.lastPathComponent) — S3.EXE verified (GOG 1.60)",
+                summary: "\(target.lastPathComponent) — S3.EXE verified (\(badge))",
                 error: ""
             )
         }

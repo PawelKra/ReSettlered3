@@ -56,7 +56,90 @@ static bool is_fixed_hud_xy(int x, int y)
 static char toast_text[128];
 static uint64_t toast_until_us;
 static char title_suffix[48];
+static char hud_stats_text[160];
+static char hud_rendered_text[160];
+static SDL_Texture *hud_tex;
+static uint32_t *hud_rgba;
+static int hud_pill_w, hud_pill_h;
+static SDL_Texture *epx_tex;
+static uint16_t *epx_buf;
+static int epx_w, epx_h;
+static SDL_Texture *backdrop_tex;
 void options_ui_render(SDL_Renderer *renderer, int view_w, int view_h);
+
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+#define PIXEL_SCALING SDL_SCALEMODE_PIXELART
+#else
+#define PIXEL_SCALING SDL_SCALEMODE_NEAREST
+#endif
+
+static int active_scale_filter(void)
+{
+    int f = settings_get(SET_SCALE_FILTER, -1);
+    if (f < 0)
+        return patch_on(P_SHARP_SCALING) ? SCALE_SHARP_PIXEL : SCALE_NEAREST;
+    if (f > SCALE_NEAREST)
+        f = SCALE_SHARP_PIXEL;
+    return f;
+}
+
+static SDL_ScaleMode sdl_scale_mode_for_filter(int filter)
+{
+    switch (filter) {
+    case SCALE_SMOOTH:    return SDL_SCALEMODE_LINEAR;
+    case SCALE_NEAREST:   return SDL_SCALEMODE_NEAREST;
+    case SCALE_CRISP_EPX: return PIXEL_SCALING;
+    default:              return PIXEL_SCALING;
+    }
+}
+
+/* Fast Scale2x / EPX 2x pixel-art upscaler on RGB565 frames: smooths isometric
+ * diagonal edges on zoomed gameplay and classic 4:3 menus without introducing blur. */
+static void scale2x_rgb565(const uint16_t *src, int sw, int sh, uint16_t *dst, int dst_pitch_px)
+{
+    for (int y = 0; y < sh; y++) {
+        const uint16_t *r_up = src + (size_t)(y > 0 ? y - 1 : 0) * (size_t)sw;
+        const uint16_t *r_md = src + (size_t)y * (size_t)sw;
+        const uint16_t *r_dn = src + (size_t)(y + 1 < sh ? y + 1 : sh - 1) * (size_t)sw;
+        uint16_t *o0 = dst + (size_t)(y * 2) * (size_t)dst_pitch_px;
+        uint16_t *o1 = o0 + (size_t)dst_pitch_px;
+        for (int x = 0; x < sw; x++) {
+            uint16_t P = r_md[x];
+            uint16_t A = r_up[x];
+            uint16_t D = r_dn[x];
+            uint16_t C = x > 0 ? r_md[x - 1] : P;
+            uint16_t B = x + 1 < sw ? r_md[x + 1] : P;
+            uint16_t e0 = P, e1 = P, e2 = P, e3 = P;
+            if (C != B && A != D) {
+                if (C == A) e0 = A;
+                if (A == B) e1 = B;
+                if (D == C) e2 = C;
+                if (B == D) e3 = D;
+            }
+            o0[x * 2] = e0;
+            o0[x * 2 + 1] = e1;
+            o1[x * 2] = e2;
+            o1[x * 2 + 1] = e3;
+        }
+    }
+}
+
+void video_set_hud_stats(const char *text)
+{
+    const char *s = text ? text : "";
+    if (strcmp(hud_stats_text, s) != 0)
+        snprintf(hud_stats_text, sizeof hud_stats_text, "%s", s);
+}
+
+void video_apply_hud_bar(void)
+{
+    video_redraw();
+}
+
+void video_apply_menu_backdrop(void)
+{
+    video_redraw();
+}
 
 void video_set_key_hook(bool (*hook)(int scancode, uint16_t mod, bool down))
 {
@@ -202,14 +285,6 @@ bool video_take_pan(float *dx, float *dy)
     pan_acc_x = pan_acc_y = 0.0f;
     return true;
 }
-
-/* Pixel art scaled by a fraction (an 800x600 menu on a 1080-line screen): whole pixels, with
- * only their edges blended, so no rows come out doubled */
-#if SDL_VERSION_ATLEAST(3, 4, 0)
-#define PIXEL_SCALING SDL_SCALEMODE_PIXELART
-#else
-#define PIXEL_SCALING SDL_SCALEMODE_NEAREST
-#endif
 
 /* The largest whole multiple of the mode that fits 80% of the desktop:
  * an 800x600 menu would be tiny on a modern screen at 1:1. */
@@ -631,6 +706,82 @@ static void update_lift(void)
 #endif
 }
 
+static void ensure_backdrop_tex(void)
+{
+    if (backdrop_tex || !renderer)
+        return;
+    const int bw = 256, bh = 256;
+    backdrop_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, bw, bh);
+    if (!backdrop_tex)
+        return;
+    SDL_SetTextureScaleMode(backdrop_tex, SDL_SCALEMODE_LINEAR);
+    uint32_t *px = malloc((size_t)bw * bh * 4);
+    if (!px)
+        return;
+    for (int y = 0; y < bh; y++) {
+        float ny = ((float)y / (float)(bh - 1)) * 2.0f - 1.0f;
+        for (int x = 0; x < bw; x++) {
+            float nx = ((float)x / (float)(bw - 1)) * 2.0f - 1.0f;
+            /* Chiseled slate stone grain + smooth radial vignette */
+            uint32_t u = (uint32_t)(x + y) >> 1;
+            uint32_t v = (uint32_t)(x - y + 512) >> 2;
+            uint32_t h1 = (u * 374761393u + v * 668265263u);
+            h1 = (h1 ^ (h1 >> 13)) * 1274126177u;
+            int n = (int)((h1 >> 24) & 0x1f) - 16;
+            float r2 = nx * nx * 0.85f + ny * ny * 0.55f;
+            float vig = 1.0f - 0.55f * (r2 > 1.0f ? 1.0f : r2);
+            int r = (int)((24.0f + n * 0.35f) * vig);
+            int g = (int)((36.0f + n * 0.40f) * vig);
+            int b = (int)((50.0f + n * 0.48f) * vig);
+            if (r < 4) r = 4; if (r > 255) r = 255;
+            if (g < 6) g = 6; if (g > 255) g = 255;
+            if (b < 10) b = 10; if (b > 255) b = 255;
+            px[(size_t)y * bw + x] = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | (255u << 24);
+        }
+    }
+    SDL_UpdateTexture(backdrop_tex, NULL, px, bw * 4);
+    free(px);
+}
+
+static void draw_menu_backdrop(void)
+{
+    if (in_game_map || !patch_on(P_MENU_BACKDROP) || mode_w <= 0 || mode_h <= 0)
+        return;
+    int ow = 0, oh = 0;
+    SDL_GetCurrentRenderOutputSize(renderer, &ow, &oh);
+    if (ow <= 0 || oh <= 0)
+        return;
+    /* Only paint atmospheric wings when the window is noticeably wider than the 4:3 menu */
+    if ((int64_t)ow * mode_h <= (int64_t)oh * mode_w + (int64_t)oh * 24)
+        return;
+
+    ensure_backdrop_tex();
+    SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+    if (backdrop_tex) {
+        SDL_FRect full = {0, 0, (float)ow, (float)oh};
+        SDL_RenderTexture(renderer, backdrop_tex, NULL, &full);
+    }
+    float s = SDL_min((float)ow / (float)mode_w, (float)oh / (float)mode_h);
+    float fw = (float)mode_w * s;
+    float fh = (float)mode_h * s;
+    float fx = ((float)ow - fw) * 0.5f;
+    float fy = ((float)oh - fh) * 0.5f;
+
+    /* Subtle dark drop shadow + antique gold frame around the 4:3 menu plaque */
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 140);
+    SDL_FRect sh = {fx - 8.0f, fy - 4.0f, fw + 16.0f, fh + 12.0f};
+    SDL_RenderFillRect(renderer, &sh);
+    SDL_SetRenderDrawColor(renderer, 186, 152, 64, 210);
+    SDL_FRect g1 = {fx - 3.0f, fy - 3.0f, fw + 6.0f, fh + 6.0f};
+    SDL_RenderRect(renderer, &g1);
+    SDL_SetRenderDrawColor(renderer, 96, 74, 26, 200);
+    SDL_FRect g2 = {fx - 5.0f, fy - 5.0f, fw + 10.0f, fh + 10.0f};
+    SDL_RenderRect(renderer, &g2);
+
+    fit_frame(true);
+}
+
 static void draw_frame(SDL_Texture *t)
 {
     fit_frame(false);
@@ -640,13 +791,17 @@ static void draw_frame(SDL_Texture *t)
     SDL_RenderClear(renderer);
     if (!t)
         return;
+    draw_menu_backdrop();
+
+    bool use_epx = (t == texture && active_scale_filter() == SCALE_CRISP_EPX && epx_tex && epx_w == tex_w * 2 && epx_h == tex_h * 2);
     if (t == texture && map_zoom_active()) {
-        /* 1. Zoomed map viewport */
+        /* 1. Zoomed map viewport (EPX 2x texture when Crisp 2x is selected) */
         float sx, sy, sw, sh;
         map_zoom_src_rect(&sx, &sy, &sw, &sh);
-        SDL_FRect mp_src = {sx, sy, sw, sh};
+        SDL_FRect mp_src = use_epx ? (SDL_FRect){sx * 2.0f, sy * 2.0f, sw * 2.0f, sh * 2.0f}
+                                   : (SDL_FRect){sx, sy, sw, sh};
         SDL_FRect mp_dst = {pad.x + (float)S3_SIDEBAR_W, pad.y - lift, (float)(mode_w - S3_SIDEBAR_W), (float)mode_h};
-        SDL_RenderTexture(renderer, t, &mp_src, &mp_dst);
+        SDL_RenderTexture(renderer, use_epx ? epx_tex : t, &mp_src, &mp_dst);
         /* 2. Fixed 1:1 sidebar (0..216) */
         SDL_FRect sb_src = {0.0f, 0.0f, (float)S3_SIDEBAR_W, (float)tex_h};
         SDL_FRect sb_dst = {pad.x, pad.y - lift, (float)S3_SIDEBAR_W, (float)mode_h};
@@ -663,6 +818,11 @@ static void draw_frame(SDL_Texture *t)
             };
             SDL_RenderGeometry(renderer, t, verts, 3, NULL, 0);
         }
+        return;
+    }
+    if (use_epx) {
+        SDL_FRect part = {0, 0, (float)epx_w, (float)epx_h};
+        SDL_RenderTexture(renderer, epx_tex, &part, &at);
         return;
     }
     SDL_FRect part = {0, 0, (float)tex_w, (float)tex_h};
@@ -685,6 +845,130 @@ static void draw_hud(void)
 }
 #endif
 
+static void hud_bar_rasterize(void)
+{
+    if (!hud_stats_text[0])
+        return;
+    const int scale = 2;
+    const int font_px = 13 * scale;
+    int tw = gdi_measure_text(hud_stats_text, font_px, true);
+    int pw = (tw / scale) + 20;
+    int ph = 24;
+    if (pw < 120) pw = 120;
+    if (pw > 520) pw = 520;
+    int rw = pw * scale, rh = ph * scale;
+
+    if (hud_pill_w != pw || hud_pill_h != ph || !hud_rgba) {
+        free(hud_rgba);
+        hud_rgba = malloc((size_t)rw * (size_t)rh * 4);
+        if (hud_tex) {
+            SDL_DestroyTexture(hud_tex);
+            hud_tex = NULL;
+        }
+        hud_pill_w = pw;
+        hud_pill_h = ph;
+    }
+    if (!hud_rgba)
+        return;
+
+    /* Translucent deep slate pill + antique gold hairline border */
+    uint32_t bg = 16u | (24u << 8) | (34u << 16) | (212u << 24);
+    uint32_t gold = 204u | (168u << 8) | (70u << 16) | (245u << 24);
+    uint32_t dark = 8u | (12u << 8) | (18u << 16) | (240u << 24);
+    for (int y = 0; y < rh; y++) {
+        uint32_t *row = hud_rgba + (size_t)y * (size_t)rw;
+        for (int x = 0; x < rw; x++) {
+            bool outer = (x < 2 || y < 2 || x >= rw - 2 || y >= rh - 2);
+            bool rim = (!outer && (x < 4 || y < 4 || x >= rw - 4 || y >= rh - 4));
+            row[x] = outer ? dark : (rim ? gold : bg);
+        }
+    }
+    int tx = (rw - tw) / 2;
+    int ty = (rh - font_px) / 2 - 1;
+    uint32_t shadow = (210u << 24) | (6u << 16) | (8u << 8) | 12u;
+    uint32_t text_col = (255u << 24) | (250u << 16) | (232u << 8) | 164u;
+    gdi_draw_text_rgba(hud_rgba, rw, rh, tx + 2, ty + 2, hud_stats_text, font_px, true, shadow);
+    gdi_draw_text_rgba(hud_rgba, rw, rh, tx, ty, hud_stats_text, font_px, true, text_col);
+    snprintf(hud_rendered_text, sizeof hud_rendered_text, "%s", hud_stats_text);
+}
+
+static bool hud_bar_visible(void)
+{
+    return in_game_map && patch_on(P_HUD_BAR) && hud_stats_text[0] != 0;
+}
+
+static void hud_bar_draw(void)
+{
+    if (!hud_bar_visible() || !renderer || mode_w <= 0)
+        return;
+    bool need_upload = false;
+    if (strcmp(hud_rendered_text, hud_stats_text) != 0 || !hud_rgba) {
+        hud_bar_rasterize();
+        need_upload = true;
+    }
+    if (!hud_rgba || hud_pill_w <= 0)
+        return;
+    if (!hud_tex) {
+        hud_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
+                                    hud_pill_w * 2, hud_pill_h * 2);
+        if (!hud_tex)
+            return;
+        SDL_SetTextureScaleMode(hud_tex, SDL_SCALEMODE_LINEAR);
+        SDL_SetTextureBlendMode(hud_tex, SDL_BLENDMODE_BLEND);
+        need_upload = true;
+    }
+    if (need_upload)
+        SDL_UpdateTexture(hud_tex, NULL, hud_rgba, hud_pill_w * 2 * 4);
+    SDL_FRect dst = {
+        pad.x + (float)(mode_w - hud_pill_w - 8),
+        pad.y + 6.0f,
+        (float)hud_pill_w,
+        (float)hud_pill_h,
+    };
+    SDL_RenderTexture(renderer, hud_tex, NULL, &dst);
+}
+
+static void hud_bar_composite_rgb565(uint16_t *frame, int w, int h)
+{
+    if (!hud_bar_visible() || !frame || w <= 0 || h <= 0)
+        return;
+    if (strcmp(hud_rendered_text, hud_stats_text) != 0 || !hud_rgba)
+        hud_bar_rasterize();
+    if (!hud_rgba || hud_pill_w <= 0 || hud_pill_h <= 0)
+        return;
+    int rx = w - hud_pill_w - 8;
+    int ry = 6;
+    int rw = hud_pill_w, rh = hud_pill_h;
+    int sw = rw * 2;
+    for (int y = 0; y < rh; y++) {
+        int dy = ry + y;
+        if (dy < 0 || dy >= h) continue;
+        uint16_t *row = frame + (size_t)dy * (size_t)w;
+        for (int x = 0; x < rw; x++) {
+            int dx = rx + x;
+            if (dx < 0 || dx >= w) continue;
+            uint32_t c00 = hud_rgba[(size_t)(y * 2) * sw + x * 2];
+            uint32_t c10 = hud_rgba[(size_t)(y * 2) * sw + x * 2 + 1];
+            uint32_t c01 = hud_rgba[(size_t)(y * 2 + 1) * sw + x * 2];
+            uint32_t c11 = hud_rgba[(size_t)(y * 2 + 1) * sw + x * 2 + 1];
+            int sr = (int)((c00 & 0xff) + (c10 & 0xff) + (c01 & 0xff) + (c11 & 0xff)) / 4;
+            int sg = (int)(((c00 >> 8) & 0xff) + ((c10 >> 8) & 0xff) + ((c01 >> 8) & 0xff) + ((c11 >> 8) & 0xff)) / 4;
+            int sb = (int)(((c00 >> 16) & 0xff) + ((c10 >> 16) & 0xff) + ((c01 >> 16) & 0xff) + ((c11 >> 16) & 0xff)) / 4;
+            int sa = (int)(((c00 >> 24) & 0xff) + ((c10 >> 24) & 0xff) + ((c01 >> 24) & 0xff) + ((c11 >> 24) & 0xff)) / 4;
+            uint16_t p = row[dx];
+            int dr = (p >> 11 & 31) * 255 / 31;
+            int dg = (p >> 5 & 63) * 255 / 63;
+            int db = (p & 31) * 255 / 31;
+            int or_ = (sr * sa + dr * (255 - sa) + 127) / 255;
+            int og_ = (sg * sa + dg * (255 - sa) + 127) / 255;
+            int ob_ = (sb * sa + db * (255 - sa) + 127) / 255;
+            row[dx] = (uint16_t)(((or_ * 31 + 127) / 255) << 11 |
+                                 ((og_ * 63 + 127) / 255) << 5 |
+                                 ((ob_ * 31 + 127) / 255));
+        }
+    }
+}
+
 static void toast_draw(void)
 {
     if (!toast_text[0] || host_time_us() > toast_until_us)
@@ -698,8 +982,9 @@ static void toast_draw(void)
     float s = (oh >= 1400 ? 3.f : oh >= 700 ? 2.f : 1.f) / f;
     float tw = 8.f * (float)strlen(toast_text) + 12.f;
     float th = 16.f;
+    float top_off = hud_bar_visible() ? 36.f : 6.f;
     float x = (pad.x + (float)mode_w) / s - tw - 6.f;
-    float y = pad.y / s + 6.f;
+    float y = (pad.y + top_off) / s;
     SDL_SetRenderScale(renderer, s, s);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(renderer, 16, 16, 20, 200);
@@ -716,6 +1001,7 @@ static void present(void)
 #ifdef __ANDROID__
     draw_hud();
 #endif
+    hud_bar_draw();
     stats_draw();
     toast_draw();
     options_ui_render(renderer, mode_w, mode_h);
@@ -725,6 +1011,38 @@ static void present(void)
     stats.present += took;
     if (took > stats.present_max)
         stats.present_max = took;
+}
+
+static void update_epx_texture(int w, int h)
+{
+    if (!renderer || !last_frame || w <= 0 || h <= 0)
+        return;
+    if (active_scale_filter() != SCALE_CRISP_EPX)
+        return;
+    int ew = w * 2, eh = h * 2;
+    if (!epx_tex || epx_w != ew || epx_h != eh) {
+        if (epx_tex)
+            SDL_DestroyTexture(epx_tex);
+        free(epx_buf);
+        int tex_ew = (ew + 127) & ~127;
+        epx_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, tex_ew, eh);
+        if (!epx_tex)
+            return;
+        SDL_SetTextureScaleMode(epx_tex, PIXEL_SCALING);
+        epx_buf = malloc((size_t)ew * (size_t)eh * 2);
+        epx_w = ew;
+        epx_h = eh;
+    }
+    if (!epx_buf)
+        return;
+    scale2x_rgb565(last_frame, w, h, epx_buf, ew);
+    void *px;
+    int pitch;
+    if (SDL_LockTexture(epx_tex, NULL, &px, &pitch)) {
+        for (int y = 0; y < eh; y++)
+            memcpy((uint8_t *)px + (size_t)y * (size_t)pitch, epx_buf + (size_t)y * (size_t)ew, (size_t)ew * 2);
+        SDL_UnlockTexture(epx_tex);
+    }
 }
 
 void video_redraw(void)
@@ -741,6 +1059,8 @@ void video_redraw(void)
         return;
     SDL_Texture *t = last_gpu ? gpu_view : texture;
     if (t) {
+        if (t == texture && active_scale_filter() == SCALE_CRISP_EPX && last_frame)
+            update_epx_texture(tex_w, tex_h);
         draw_frame(t);
         present();
     }
@@ -749,7 +1069,7 @@ void video_redraw(void)
 void video_apply_scaling(void)
 {
     if (texture) {
-        SDL_SetTextureScaleMode(texture, patch_on(P_SHARP_SCALING) ? PIXEL_SCALING : SDL_SCALEMODE_NEAREST);
+        SDL_SetTextureScaleMode(texture, sdl_scale_mode_for_filter(active_scale_filter()));
         video_redraw();
     }
 }
@@ -841,7 +1161,7 @@ static void present_rgb565_host(const uint16_t *src_pixels, int pitch_bytes, int
         texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, (w + 127) & ~127, h);
         if (!texture)
             fatal("SDL texture: %s", SDL_GetError());
-        SDL_SetTextureScaleMode(texture, patch_on(P_SHARP_SCALING) ? PIXEL_SCALING : SDL_SCALEMODE_NEAREST);
+        SDL_SetTextureScaleMode(texture, sdl_scale_mode_for_filter(active_scale_filter()));
         tex_w = w;
         tex_h = h;
     }
@@ -858,6 +1178,7 @@ static void present_rgb565_host(const uint16_t *src_pixels, int pitch_bytes, int
             out[w] = in[w - 1];
     }
     SDL_UnlockTexture(texture);
+    update_epx_texture(w, h);
     draw_frame(texture);
     present();
 }
@@ -1249,6 +1570,7 @@ void video_pump(void)
     dplay_poll();
     winmm_poll();
     mci_media_tick();
+    options_ui_tick();
     run_clicks();
     run_typings();
     window_scroll_keys();
@@ -1272,10 +1594,12 @@ void video_pump(void)
             di_rel_x = di_rel_y = 0.0f;
             if (patch_on(P_MUTE_UNFOCUSED))
                 audio_set_muted(true);
+            qol_on_focus(false);
             break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
             if (patch_on(P_MUTE_UNFOCUSED))
                 audio_set_muted(false);
+            qol_on_focus(true);
             break;
         case SDL_EVENT_QUIT:
             /* the game decides what closing means, as with Alt+F4 */
@@ -1289,16 +1613,17 @@ void video_pump(void)
                 e.key.scancode = SDL_SCANCODE_ESCAPE;
 #endif
             bool down = e.type == SDL_EVENT_KEY_DOWN;
+            bool hmod = HOST_MOD_DOWN(e.key.mod);
             bool cmd = (e.key.mod & SDL_KMOD_GUI) != 0;
             bool alt = (e.key.mod & SDL_KMOD_ALT) != 0;
             if (down && !e.key.repeat) {
-                /* macOS / desktop window shortcuts */
-                if ((cmd && e.key.scancode == SDL_SCANCODE_F) ||
+                /* macOS (Cmd) & Linux (Ctrl) desktop window shortcuts */
+                if ((hmod && e.key.scancode == SDL_SCANCODE_F) ||
                     (alt && (e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER))) {
                     video_toggle_fullscreen();
                     break;
                 }
-                if (cmd && e.key.scancode == SDL_SCANCODE_Q) {
+                if (hmod && e.key.scancode == SDL_SCANCODE_Q) {
                     window_post(0x10, 0, 0); /* WM_CLOSE */
                     break;
                 }
@@ -1306,7 +1631,7 @@ void video_pump(void)
                     SDL_MinimizeWindow(window);
                     break;
                 }
-                if (cmd && e.key.scancode == SDL_SCANCODE_COMMA) {
+                if (hmod && e.key.scancode == SDL_SCANCODE_COMMA) {
                     options_ui_toggle();
                     break;
                 }
@@ -1315,7 +1640,8 @@ void video_pump(void)
                 break;
             if (key_hook && key_hook((int)e.key.scancode, e.key.mod, down))
                 break;
-            /* Do not leak Cmd+<key> macOS shortcuts as raw in-game letter keys */
+            /* Do not leak macOS Cmd+<key> shortcuts as raw in-game letter keys,
+             * while preserving Ctrl+1..9 control groups on Linux/non-Apple. */
             if (cmd)
                 break;
             int vk = virtual_key(&e.key, &ext);
@@ -1329,8 +1655,9 @@ void video_pump(void)
             break;
         }
         case SDL_EVENT_TEXT_INPUT:
-            if (!options_ui_is_open())
-                post_text(e.text.text);
+            if (options_ui_handle_text(e.text.text))
+                break;
+            post_text(e.text.text);
             break;
         case SDL_EVENT_MOUSE_MOTION: {
             SDL_ConvertEventToRenderCoordinates(renderer, &e);
@@ -1388,8 +1715,11 @@ void video_pump(void)
             break;
         }
         case SDL_EVENT_MOUSE_WHEEL: {
-            if (options_ui_is_open())
+            if (options_ui_is_open()) {
+                float wy = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+                options_ui_handle_wheel(wy);
                 break;
+            }
             SDL_Keymod mods = SDL_GetModState();
             bool zoom_mod = (mods & (SDL_KMOD_GUI | SDL_KMOD_CTRL)) != 0;
             if (in_game_map && patch_on(P_MAP_ZOOM) && (zoom_mod || !patch_on(P_TWO_FINGER_PAN))) {
@@ -1471,7 +1801,7 @@ void video_save_screenshot(void)
     fwrite(hdr, 1, sizeof hdr, f);
     uint16_t *shot_buf = last_frame;
     uint16_t *overlay_copy = NULL;
-    if (options_ui_is_open() || (map_zoom_active() && last_w == mode_w && last_h == mode_h)) {
+    if (options_ui_is_open() || hud_bar_visible() || (map_zoom_active() && last_w == mode_w && last_h == mode_h)) {
         overlay_copy = malloc((size_t)last_w * (size_t)last_h * 2);
         if (overlay_copy) {
             memcpy(overlay_copy, last_frame, (size_t)last_w * (size_t)last_h * 2);
@@ -1494,6 +1824,8 @@ void video_save_screenshot(void)
                     }
                 }
             }
+            if (hud_bar_visible())
+                hud_bar_composite_rgb565(overlay_copy, last_w, last_h);
             if (options_ui_is_open())
                 options_ui_composite_rgb565(overlay_copy, last_w, last_h);
             shot_buf = overlay_copy;

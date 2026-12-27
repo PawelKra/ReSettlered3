@@ -1,6 +1,6 @@
 # ReSettlered III
 
-A native macOS (Apple Silicon `arm64`) static recompilation of **The Settlers III: Ultimate Collection (GOG 1.60)**, translating `S3.EXE` statically from x86 to C and running it against a native Win32 / DirectDraw / DirectSound / DirectInput / DirectPlay / SDL3 / OGG Vorbis / FFmpeg / FreeType runtime—no Wine, Rosetta, or virtual machine required.
+A native macOS (Apple Silicon `arm64`) & Linux / Steam Deck static recompilation of **The Settlers III: Ultimate Collection (GOG 1.60)**, translating `S3.EXE` statically from x86 to C and running it against a native Win32 / DirectDraw / DirectSound / DirectInput / DirectPlay / SDL3 / OGG Vorbis / FFmpeg / FreeType runtime—no Wine, Rosetta, or virtual machine required.
 
 ![Widescreen Gameplay](docs/screenshots/gameplay-widescreen.png)
 
@@ -17,22 +17,27 @@ A native macOS (Apple Silicon `arm64`) static recompilation of **The Settlers II
 
 ## Screenshots
 
-| Main Menu (FreeType Fonts & Native Options Button) | Built-in Options Menu (`Cmd+,` anytime) |
+| Main Menu (FreeType Fonts & Native Options Button) | 6-Tab Options Menu (`Cmd+,` / `Ctrl+,` anytime) |
 | :---: | :---: |
 | ![Main Menu](docs/screenshots/main-menu.png) | ![Options Menu](docs/screenshots/options-menu.png) |
 
-| DirectPlay LAN & Direct-IP Game Browser | Live 2-Player Multiplayer Lobby |
+| In-Game Community Map Browser (746 Maps) | DirectPlay LAN & Direct-IP Browser |
 | :---: | :---: |
-| ![LAN & Direct-IP Browser](docs/screenshots/multiplayer-lan.png) | ![Multiplayer Lobby](docs/screenshots/multiplayer-lobby.png) |
+| ![Community Map Browser](docs/screenshots/maps-browser.png) | ![LAN & Direct-IP Browser](docs/screenshots/multiplayer-lan.png) |
+
+| Live 2-Player Multiplayer Lobby |
+| :---: |
+| ![Multiplayer Lobby](docs/screenshots/multiplayer-lobby.png) |
 
 ## Features
 
-- **Native Apple Silicon (`arm64`) binary & macOS `.app` bundle** with a full-bleed macOS squircle icon extracted from your game files (`make app`).
-- **Widescreen gameplay & smooth Map Zoom**: Expands the `1024×768` game mode horizontally to match your display aspect ratio (e.g., `1184×768` on MacBook displays, `1368×768` on 16:9, up to `1920×768`) while keeping the `216×768` sidebar pixel-perfect, plus smooth `100%`–`250%` map zoom (trackpad pinch, `Cmd+Wheel`, or `=` / `-` / `Cmd+0`) with fixed sidebar and exact mouse coordinate mapping.
-- **Crisp typography**: FreeType bytecode-hinted anti-aliased rendering for menus and dialogs, plus monochrome-hinted 1-bpp rendering for in-game HUD and tutorial text.
-- **Built-in 5-tab Options Menu**: Accessible from the **Options** button on the Main Menu or anytime (including in-game) via `Cmd+,` (`Display`, `Audio`, `Controls`, `Gameplay`, `Modern`). Changes apply live and persist automatically to `settings.ini`.
+- **Native Apple Silicon (`arm64`) `.app` & Linux / Steam Deck support**: Clickable macOS `.dmg` installer (zero Homebrew required), full-bleed macOS squircle icon extracted from your game files (`make app`), and one-command Linux / Steam Deck installer (`tools/install_linux.sh`).
+- **Widescreen gameplay, smooth Map Zoom & pixel-art filters**: Expands the `1024×768` game mode horizontally to match your display aspect ratio (e.g., `1184×768` on MacBook displays, `1368×768` on 16:9, up to `1920×768`) while keeping the `216×768` sidebar pixel-perfect, plus smooth `100%`–`250%` map zoom (trackpad pinch, `Cmd+Wheel`, or `=` / `-` / `Cmd+0`), 4 scaling filters (`Sharp Pixel`, `Smooth`, real-time **`Crisp 2x (EPX)`**, `Nearest`), and an atmospheric stone-and-gold **Widescreen Menu Frame** around 4:3 menus and briefings.
+- **Crisp typography & compact in-game HUD**: FreeType bytecode-hinted anti-aliased rendering for menus and dialogs, monochrome-hinted 1-bpp rendering for S3 HUD/tutorial text, and a toggleable top-right **Compact In-Game HUD** (`L`) showing game clock, total soldiers, idle carriers, specialists, speed/pause badge, and zoom level.
+- **Built-in 6-tab Options & Community Map Browser**: Accessible from the **Options** button on the Main Menu or anytime (including in-game) via `Cmd+,` (`Ctrl+,` on Linux) — `Display`, `Audio`, `Controls`, `Gameplay`, `Modern`, and **`Maps`** (browse, search, filter by player count, and one-click install/remove 740+ community maps from [`settlers-united/s3-maps`](https://github.com/settlers-united/s3-maps) right inside the game). Changes apply live and persist automatically to `settings.ini`.
+- **Multi-language & broader 1.60 compatibility**: Automatically detects localized GOG language installations (English, Deutsch, Français, Español, Italiano, Polski, Korean, Japanese) with an in-game Language override, and accepts GOG 1.60 Ultimate Collection, `S3_multi.EXE`, and compatible 1.60 Gold/CD builds.
 - **Full video & audio support**: Indeo 5 AVI intro and campaign cutscenes (via FFmpeg), mission briefing voiceovers, DirectSound SFX with master volume control, and full OGG Vorbis CD soundtrack (`MUSIC/Track02.ogg`–`Track14.ogg`).
-- **Modern controls & macOS ergonomics**: Two-finger trackpad 2D map panning, optional **WASD** camera panning (auto-disabled while typing), **Settlers IV–style unit controls** (double-click selects all visible units of the same type, `X` selects visible soldiers, `H` cycles towers/HQ, `Space` jumps to last alert), RMB/middle-click camera drag, optional screen-edge scrolling, `Cmd+F` borderless fullscreen, mute when unfocused, smooth `1×`–`4×` fast-forward, and periodic single-player autosave + `Cmd+S` quicksave.
+- **Modern controls, specialist hotkeys & ergonomics**: Two-finger trackpad 2D map panning, optional **WASD** camera panning (auto-disabled while typing), **Settlers IV–style & specialist controls** (double-click selects all visible units of the same type, `X` selects visible soldiers, `H` cycles towers/HQ, `Space` jumps to last alert, `,` Pioneers, `.` Geologists, `/` Thieves, `M` Priests, `N` Ships/Ferries), RMB/middle-click camera drag, optional screen-edge scrolling, `Cmd+F` borderless fullscreen, mute & optional **auto-pause when unfocused**, smooth `1×`–`4×` fast-forward, and periodic single-player autosave + `Cmd+S` quicksave.
 - **Settlers United–inspired gameplay bugfixes & economy QoL** (all individually toggleable in **Options → Modern**, 100% save-compatible):
   - **Unblock farm & tree workers**: Nudges idle carriers off tiles needed by farmers, foresters, vintners, beekeepers, rice farmers, woodcutters, and waterworkers.
   - **Smart work centers**: Automatically re-centers depleted woodcutters, foresters, and waterworks toward the closest valid trees, clearings, or rivers.
@@ -129,6 +134,16 @@ python3 tools/install_maps.py --all --user          # Install the entire map lib
 
 Installed maps appear under **Single Player → Scenario → User Maps**.
 
+### Linux & Steam Deck Installation
+
+Install the build prerequisites (`sdl3`, `libvorbis`, `ffmpeg`, `freetype2`, `innoextract`, `curl`, `pkg-config`, `gcc`/`make`) via your distro package manager, then run the one-command Linux installer against your GOG `.exe` (with `-1.bin` alongside) or existing game folder:
+
+```sh
+./tools/install_linux.sh /path/to/setup_the_settlers_3_-_ultimate_collection_1.60_*.exe
+```
+
+This builds the native binary, installs `~/.local/bin/resettlered3`, and creates a desktop shortcut (`~/.local/share/applications/resettlered3.desktop`) that you can also add as a Non-Steam Game on Steam Deck. On Linux, desktop shortcuts use `Ctrl` instead of `Cmd` (e.g., `Ctrl+,` for Options, `Ctrl+S` for Quicksave) while keeping `Ctrl+1..9` unit control groups intact.
+
 ---
 
 ## Multiplayer (LAN & Direct-IP Internet)
@@ -149,17 +164,19 @@ ReSettlered III implements DirectPlay 6 (`IDirectPlay4A` / `IDirectPlayLobby2A`)
 
 ## Controls & Shortcuts
 
-- **Options Menu**: Click **Options** on the Main Menu or press `Cmd+,` anytime (including in-game)
+- **Options & Community Map Browser**: Click **Options** on the Main Menu or press `Cmd+,` (`Ctrl+,` on Linux) anytime — open the **Maps** tab to search, filter, and install 740+ community maps live
+- **Compact In-Game HUD Bar**: Press `L` in-game to toggle the top-right status pill (game clock, soldiers, idle carriers, specialists, speed/pause, zoom)
 - **Map Panning & Zoom**:
   - Two-finger trackpad swipe (smooth 2D scrolling matching macOS Natural Scrolling)
   - `W` / `A` / `S` / `D` keys (automatically disabled while typing in chat or dialogs)
   - Right-mouse drag, middle-mouse drag, arrow keys, or optional screen-edge scrolling
-  - **Map Zoom (`100%`–`250%`, sidebar stays fixed)**: Trackpad pinch-to-zoom, `Cmd+Scroll` / `Ctrl+Scroll`, `=` / `-` (or Numpad `+` / `-`), and `Cmd+0` (or Numpad `0`) to reset to `100%`
-- **Settlers IV–Style Unit & Camera Controls** (`s4_controls=1`):
+  - **Map Zoom (`100%`–`250%`, sidebar stays fixed)**: Trackpad pinch-to-zoom, `Cmd+Scroll` / `Ctrl+Scroll`, `=` / `-` (or Numpad `+` / `-`), and `Cmd+0` / `Ctrl+0` (or Numpad `0`) to reset to `100%`
+- **Settlers IV–Style & Specialist Cycling Controls** (`s4_controls=1`):
   - **Double-click** a unit: select all nearby visible units of the same type
   - `X`: select all visible friendly soldiers on screen
   - `H`: jump camera to HQ / cycle military towers
   - `Space`: jump camera to the latest game event / alert
+  - `,` / `.` / `/` / `M` / `N`: cycle & select **Pioneers**, **Geologists**, **Thieves**, **Priests**, and **Ships / Ferries** (prioritizing idle units first)
 - **Economy & Building Micromanagement Hotkeys** (select a building first):
   - `P` on a **Construction Site**: toggle High Priority (workers + planks/stones first)
   - `Shift+1`..`Shift+8` on a **Construction Site**: cap diggers/builders on that site (`Shift+0` resets to default)
@@ -196,17 +213,20 @@ All options below can be configured from the in-game **Options** menu (`Cmd+,`),
 | `map_zoom` | `1` | Enable smooth `100%`–`250%` map zoom with fixed `216px` sidebar |
 | `display_width` | `0` | Custom widescreen width (`1024`–`1920`, `0` = auto from display) |
 | `display_height` | `0` | Custom height (`768` recommended, `0` = `768`) |
-| `sharp_scaling` | `1` | Crisp pixel-art upscaling on Retina displays |
+| `scale_filter` | `0` | `0` = Sharp Pixel, `1` = Smooth bilinear, `2` = Crisp 2× (EPX), `3` = Nearest |
+| `menu_backdrop` | `1` | Atmospheric stone-and-gold frame around 4:3 menus on widescreen displays |
+| `hud_bar` | `1` | Compact top-right in-game HUD pill (clock, soldiers, idle carriers, speed, zoom; `L`) |
 | `vsync` | `1` | Sync presentation to display refresh |
 | `show_fps` | `0` | Show frame rate / frame time overlay in top-left corner |
 | `sfx_volume` | `100` | Master volume for DirectSound SFX & voices (`0`–`100`) |
 | `music_volume` | `45` | CD-audio OGG soundtrack volume (`0`–`100`) |
 | `cutscene_volume` | `100` | Cutscene & mission briefing voiceover volume (`0`–`100`) |
 | `mute_unfocused` | `1` | Mute audio while the window is in the background |
+| `auto_pause` | `0` | Automatically pause single-player matches when switching to another app |
 | `two_finger_pan` | `1` | Enable two-finger trackpad map panning |
 | `pan_speed` | `100` | Touchpad & WASD pan sensitivity in percent (`25`–`300`) |
 | `wasd_pan` | `1` | Enable `W`/`A`/`S`/`D` camera panning (auto-disabled while typing) |
-| `s4_controls` | `1` | Enable Settlers IV–style double-click select, `X` soldiers, `H` home, `Space` event |
+| `s4_controls` | `1` | Enable double-click select, `X` soldiers, `H` home, `Space` event, `, . / M N` specialists |
 | `middle_scroll` | `1` | Middle mouse button acts like right-drag for panning |
 | `edge_scroll` | `0` | Enable screen-edge mouse scrolling (works alongside RMB drag) |
 | `autosave` | `1` | Enable periodic single-player autosaving |
@@ -215,6 +235,7 @@ All options below can be configured from the in-game **Options** menu (`Cmd+,`),
 | `fast_forward` | `1` | Enable `1×`–`4×` smooth speed hotkeys (`[` / `]` / `\`) |
 | `max_diggers` | `0` | Default max diggers per construction site (`0` = unlimited, `1`–`8`) |
 | `max_builders` | `0` | Default max builders per construction site (`0` = unlimited, `1`–`8`) |
+| `language` | `0` | Game language (`0` = Auto-detect, `9` = EN, `7` = DE, `12` = FR, `10` = ES, `16` = IT, `21` = PL) |
 | `skip_intro` | `0` | Skip startup AVI cutscenes straight to the Main Menu |
 | `unblock_workers` | `1` | Nudge idle carriers off tiles needed by farmers, foresters, vintners & rice farmers |
 | `smart_work_area` | `1` | Auto-recenter depleted woodcutters, foresters & waterworks |
@@ -235,7 +256,7 @@ All options below can be configured from the in-game **Options** menu (`Cmd+,`),
 ## Architecture Overview
 
 - **`recomp/` & `config/`**: Static x86-to-C translator (using Capstone) that lifts `S3.EXE` into generated C modules (`gen/`).
-- **`runtime/` & `runtime/win32/`**: Native macOS `arm64` runtime implementing Win32, cooperative guest threads, DirectDraw 7 (via SDL3), DirectSound / OGG Vorbis / FFmpeg AVI playback, DirectInput, FreeType GDI font rasterization, the 5-tab `Options` overlay (`options_ui.c`), and native DirectPlay 4A / DirectPlayLobby 2A LAN & Direct-IP multiplayer (`win32/dplay.c`).
+- **`runtime/` & `runtime/win32/`**: Native macOS `arm64` & Linux runtime implementing Win32, cooperative guest threads, DirectDraw 7 (via SDL3, with Scale2x/EPX upscaling and widescreen menu framing), DirectSound / OGG Vorbis / FFmpeg AVI playback, DirectInput, FreeType GDI font rasterization, the 6-tab `Options` & Community Map Browser overlay (`options_ui.c`, `map_browser.c`), auto-detected multi-language registry (`advapi32.c`), and native DirectPlay 4A / DirectPlayLobby 2A LAN & Direct-IP multiplayer (`win32/dplay.c`).
 - **`patches/`**: Optional gameplay, display, and macOS QoL patches (`widescreen.c`, `s3_qol.c`, `s3_modern.c`, `crt_fast.c`), all toggleable via `Options` (`Cmd+,`) or `settings.ini`.
 - **`installer/` & `tools/`**: Native SwiftUI macOS GUI setup wizard (`InstallerApp.swift`, `MakeInstallerIcon.swift`), self-contained dylib relocator & `.dmg` packager (`make_installer.py`, `bundle_dylibs.py`, `build_game.py`), `.app` packager with squircle icon extractor (`make_app.py`), and community map library installer (`install_maps.py`).
 

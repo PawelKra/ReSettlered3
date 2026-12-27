@@ -20,6 +20,7 @@ import os
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -153,15 +154,52 @@ def find_case_insensitive(directory: str, filename: str) -> str | None:
     return None
 
 
-def expected_s3_sha256(resources_dir: str) -> str:
+def load_s3_version_spec(resources_dir: str) -> dict:
     cfg = os.path.join(resources_dir, "config", "s3-gog-1.60.json")
     try:
-        data = json.loads(Path(cfg).read_text(encoding="utf-8"))
-        if data.get("sha256"):
-            return str(data["sha256"]).lower()
+        return json.loads(Path(cfg).read_text(encoding="utf-8"))
     except Exception:
-        pass
-    return EXPECTED_SHA256_FALLBACK
+        return {"sha256": EXPECTED_SHA256_FALLBACK}
+
+
+def pe_matches_160(exe_path: str, spec: dict) -> bool:
+    cpe = spec.get("compatible_pe")
+    if not isinstance(cpe, dict):
+        return False
+    try:
+        with open(exe_path, "rb") as f:
+            head = f.read(4096)
+        if len(head) < 0x100 or head[:2] != b"MZ":
+            return False
+        pe_off = struct.unpack_from("<I", head, 0x3C)[0]
+        if pe_off + 0x60 > len(head) or head[pe_off : pe_off + 4] != b"PE\x00\x00":
+            return False
+        opt_off = pe_off + 24
+        entry_rva = struct.unpack_from("<I", head, opt_off + 16)[0]
+        image_base = struct.unpack_from("<I", head, opt_off + 28)[0]
+        size_of_image = struct.unpack_from("<I", head, opt_off + 56)[0]
+        return (
+            image_base == int(str(cpe["image_base"]), 0)
+            and entry_rva == int(str(cpe["entry_rva"]), 0)
+            and size_of_image == int(str(cpe["size_of_image"]), 0)
+        )
+    except Exception:
+        return False
+
+
+def verify_s3_exe(exe_path: str, resources_dir: str) -> tuple[bool, str, str]:
+    """Return (ok, label, sha256)."""
+    spec = load_s3_version_spec(resources_dir)
+    got = sha256_file(exe_path)
+    primary = str(spec.get("sha256") or EXPECTED_SHA256_FALLBACK).lower()
+    if got == primary:
+        return True, "GOG 1.60", got
+    for alt in spec.get("sha256_alt") or []:
+        if got == str(alt).lower():
+            return True, "1.60 Gold/Multi", got
+    if pe_matches_160(exe_path, spec):
+        return True, "1.60 compatible", got
+    return False, primary, got
 
 
 def sha256_file(path: str) -> str:
@@ -196,22 +234,21 @@ def inspect_source(source_path: str, resources_dir: str) -> dict:
                 "summary": os.path.basename(p),
                 "error": "No S3.EXE found in that folder. Pick your extracted Settlers III folder or GOG setup .exe.",
             }
-        want = expected_s3_sha256(resources_dir)
-        got = sha256_file(s3)
-        if got != want:
+        ok_s3, label_s3, got = verify_s3_exe(s3, resources_dir)
+        if not ok_s3:
             return {
                 "ok": False,
                 "kind": "folder",
                 "summary": os.path.basename(p),
                 "error": (
-                    "Found S3.EXE, but it is not the supported GOG 1.60 Ultimate Collection binary "
-                    f"(SHA-256 mismatch: {got[:12]}… != {want[:12]}…)."
+                    "Found S3.EXE, but it is not a supported Settlers III 1.60 binary "
+                    f"(SHA-256 mismatch: {got[:12]}… != {label_s3[:12]}…)."
                 ),
             }
         return {
             "ok": True,
             "kind": "folder",
-            "summary": f"{os.path.basename(p)} (S3.EXE verified — GOG 1.60)",
+            "summary": f"{os.path.basename(p)} (S3.EXE verified — {label_s3})",
             "error": "",
         }
 
@@ -383,16 +420,15 @@ def install_game(args: argparse.Namespace) -> int:
                 if not find_case_insensitive(game_dir, "S3.EXE") and os.path.isdir(os.path.join(game_dir, "app")):
                     game_dir = os.path.join(game_dir, "app")
 
-        emit_progress(0.18, "extract", "Verifying S3.EXE checksum (GOG 1.60)...")
+        emit_progress(0.18, "extract", "Verifying S3.EXE (Settlers III 1.60)...")
         s3_exe = find_case_insensitive(game_dir, "S3.EXE")
         if not s3_exe:
             raise RuntimeError("S3.EXE was not found after extraction.")
-        want_sha = expected_s3_sha256(resources)
-        got_sha = sha256_file(s3_exe)
-        log(f"S3.EXE SHA-256: {got_sha}")
-        if got_sha != want_sha:
+        ok_s3, label_s3, got_sha = verify_s3_exe(s3_exe, resources)
+        log(f"S3.EXE SHA-256: {got_sha} ({label_s3 if ok_s3 else 'unsupported'})")
+        if not ok_s3:
             raise RuntimeError(
-                f"Unsupported S3.EXE version!\nExpected GOG 1.60 Ultimate Collection ({want_sha[:16]}…), "
+                f"Unsupported S3.EXE version!\nExpected Settlers III 1.60 Ultimate Collection / Gold ({label_s3[:16]}…), "
                 f"but found {got_sha[:16]}…."
             )
 
