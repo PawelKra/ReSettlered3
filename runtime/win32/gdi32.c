@@ -42,6 +42,8 @@ typedef struct {
     bool keyed;                 /* DC_SURFACE: surface has a source colour key */
     uint32_t hwnd;              /* DC_WINDOW */
     uint32_t font, pen, brush, rgn, text_color, bk_color, bk_mode, text_align;
+    bool has_clip;
+    int clip_rect[4];
     int cur_x, cur_y;
     /* G_FONT */
     int height, weight, quality;
@@ -436,10 +438,14 @@ static void g_SelectObject(void)
         old = dc->brush;
         dc->brush = h;
         break;
-    case G_RGN:
+    case G_RGN: {
+        GdiObject *rg = gdi_get(h, G_RGN, "SelectObject");
         dc->rgn = h;
+        dc->has_clip = true;
+        memcpy(dc->clip_rect, rg->rgn_rect, sizeof dc->clip_rect);
         old = 2; /* SIMPLEREGION */
         break;
+    }
     default:
         fatal("SelectObject of 0x%08x, called from 0x%08x", h, RD(ESP));
     }
@@ -654,32 +660,105 @@ static const uint16_t code_pages[CP_COUNT][128] = {
     },
 };
 
-static int unicode_of(const GdiObject *f, uint8_t c)
+static uint32_t unicode_of(const GdiObject *f, uint8_t c)
 {
     return c >= 0x80 ? code_pages[f->codepage][c - 0x80] : c;
 }
 
+/* True if the entire byte span is strictly valid UTF-8 and contains at least one
+ * multi-byte sequence (e.g. host macOS/Linux map filenames such as "512-4-Ödland"). */
+static bool is_valid_utf8_multibyte(const uint8_t *s, size_t n)
+{
+    bool has_mb = false;
+    for (size_t i = 0; i < n;) {
+        uint8_t c = s[i];
+        if (c < 0x80) {
+            i++;
+        } else if ((c & 0xe0u) == 0xc0u && i + 1 < n && (s[i + 1] & 0xc0u) == 0x80u) {
+            uint32_t cp = ((uint32_t)(c & 0x1fu) << 6) | (uint32_t)(s[i + 1] & 0x3fu);
+            if (cp < 0x80u)
+                return false;
+            has_mb = true;
+            i += 2;
+        } else if ((c & 0xf0u) == 0xe0u && i + 2 < n &&
+                   (s[i + 1] & 0xc0u) == 0x80u && (s[i + 2] & 0xc0u) == 0x80u) {
+            uint32_t cp = ((uint32_t)(c & 0x0fu) << 12) | ((uint32_t)(s[i + 1] & 0x3fu) << 6) |
+                          (uint32_t)(s[i + 2] & 0x3fu);
+            if (cp < 0x800u || (cp >= 0xd800u && cp <= 0xdfffu))
+                return false;
+            has_mb = true;
+            i += 3;
+        } else if ((c & 0xf8u) == 0xf0u && i + 3 < n &&
+                   (s[i + 1] & 0xc0u) == 0x80u && (s[i + 2] & 0xc0u) == 0x80u &&
+                   (s[i + 3] & 0xc0u) == 0x80u) {
+            uint32_t cp = ((uint32_t)(c & 0x07u) << 18) | ((uint32_t)(s[i + 1] & 0x3fu) << 12) |
+                          ((uint32_t)(s[i + 2] & 0x3fu) << 6) | (uint32_t)(s[i + 3] & 0x3fu);
+            if (cp < 0x10000u || cp > 0x10ffffu)
+                return false;
+            has_mb = true;
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return has_mb;
+}
+
+static uint32_t decode_next_cp(const GdiObject *f, const uint8_t *s, size_t n, size_t *idx, bool utf8)
+{
+    size_t i = *idx;
+    uint8_t c = s[i];
+    if (!utf8 || c < 0x80) {
+        *idx = i + 1;
+        return unicode_of(f, c);
+    }
+    if ((c & 0xe0u) == 0xc0u && i + 1 < n && (s[i + 1] & 0xc0u) == 0x80u) {
+        *idx = i + 2;
+        return ((uint32_t)(c & 0x1fu) << 6) | (uint32_t)(s[i + 1] & 0x3fu);
+    }
+    if ((c & 0xf0u) == 0xe0u && i + 2 < n &&
+        (s[i + 1] & 0xc0u) == 0x80u && (s[i + 2] & 0xc0u) == 0x80u) {
+        *idx = i + 3;
+        return ((uint32_t)(c & 0x0fu) << 12) | ((uint32_t)(s[i + 1] & 0x3fu) << 6) |
+               (uint32_t)(s[i + 2] & 0x3fu);
+    }
+    if ((c & 0xf8u) == 0xf0u && i + 3 < n &&
+        (s[i + 1] & 0xc0u) == 0x80u && (s[i + 2] & 0xc0u) == 0x80u &&
+        (s[i + 3] & 0xc0u) == 0x80u) {
+        *idx = i + 4;
+        return ((uint32_t)(c & 0x07u) << 18) | ((uint32_t)(s[i + 1] & 0x3fu) << 12) |
+               ((uint32_t)(s[i + 2] & 0x3fu) << 6) | (uint32_t)(s[i + 3] & 0x3fu);
+    }
+    *idx = i + 1;
+    return unicode_of(f, c);
+}
+
 /* GDI advances by whole pixels per character */
-static int char_advance(const GdiObject *f, uint8_t c)
+static int cp_advance(const GdiObject *f, uint32_t cp)
 {
 #ifdef HAVE_FREETYPE
     FT_Face ft = ft_select_font(f);
-    if (!FT_Load_Char(ft, (FT_ULong)unicode_of(f, c), FT_LOAD_TARGET_NORMAL))
+    if (!FT_Load_Char(ft, (FT_ULong)cp, FT_LOAD_TARGET_NORMAL))
         return (int)((ft->glyph->advance.x + 32) >> 6);
 #endif
     int k, adv, lsb;
     const stbtt_fontinfo *fi = font_face(f, &k);
-    stbtt_GetCodepointHMetrics(fi, unicode_of(f, c), &adv, &lsb);
+    stbtt_GetCodepointHMetrics(fi, (int)cp, &adv, &lsb);
     return (int)lroundf(adv * f->scale);
 }
 
-static int char_kern(const GdiObject *f, uint8_t prev_c, uint8_t cur_c)
+static int char_advance(const GdiObject *f, uint8_t c)
+{
+    return cp_advance(f, unicode_of(f, c));
+}
+
+static int cp_kern(const GdiObject *f, uint32_t prev_cp, uint32_t cur_cp)
 {
 #ifdef HAVE_FREETYPE
     FT_Face ft = ft_select_font(f);
     if (FT_HAS_KERNING(ft)) {
-        FT_UInt g0 = FT_Get_Char_Index(ft, (FT_ULong)unicode_of(f, prev_c));
-        FT_UInt g1 = FT_Get_Char_Index(ft, (FT_ULong)unicode_of(f, cur_c));
+        FT_UInt g0 = FT_Get_Char_Index(ft, (FT_ULong)prev_cp);
+        FT_UInt g1 = FT_Get_Char_Index(ft, (FT_ULong)cur_cp);
         FT_Vector delta;
         if (g0 && g1 && !FT_Get_Kerning(ft, g0, g1, FT_KERNING_DEFAULT, &delta))
             return (int)((delta.x + (delta.x >= 0 ? 32 : -32)) >> 6);
@@ -688,20 +767,30 @@ static int char_kern(const GdiObject *f, uint8_t prev_c, uint8_t cur_c)
 #else
     int k;
     const stbtt_fontinfo *fi = font_face(f, &k);
-    int kern = stbtt_GetCodepointKernAdvance(fi, unicode_of(f, prev_c), unicode_of(f, cur_c));
+    int kern = stbtt_GetCodepointKernAdvance(fi, (int)prev_cp, (int)cur_cp);
     return (int)lroundf((float)kern * f->scale);
 #endif
 }
 
-static int text_width(const GdiObject *f, const uint8_t *s, size_t n)
+static int text_width_mode(const GdiObject *f, const uint8_t *s, size_t n, bool utf8)
 {
     int w = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (i > 0)
-            w += char_kern(f, s[i - 1], s[i]);
-        w += char_advance(f, s[i]);
+    uint32_t prev_cp = 0;
+    bool has_prev = false;
+    for (size_t i = 0; i < n;) {
+        uint32_t cp = decode_next_cp(f, s, n, &i, utf8);
+        if (has_prev)
+            w += cp_kern(f, prev_cp, cp);
+        w += cp_advance(f, cp);
+        prev_cp = cp;
+        has_prev = true;
     }
     return w;
+}
+
+static int text_width(const GdiObject *f, const uint8_t *s, size_t n)
+{
+    return text_width_mode(f, s, n, is_valid_utf8_multibyte(s, n));
 }
 
 /* n characters with the cell's top at (x, y), clipped to (x0, y0, x1, y1);
@@ -712,15 +801,17 @@ static void draw_text(GdiObject *dc, int x, int y, const uint8_t *s, size_t n, c
     GdiObject *f = gdi_get(dc->font, G_FONT, "text output");
     int cx0 = clip[0] > 0 ? clip[0] : 0, cy0 = clip[1] > 0 ? clip[1] : 0;
     int cx1 = clip[2] < t.w ? clip[2] : t.w, cy1 = clip[3] < t.h ? clip[3] : t.h;
-    if (dc->rgn && gdi_kind(dc->rgn) == G_RGN) {
-        GdiObject *rg = gdi_get(dc->rgn, G_RGN, "text output");
-        if (rg->rgn_rect[0] > cx0) cx0 = rg->rgn_rect[0];
-        if (rg->rgn_rect[1] > cy0) cy0 = rg->rgn_rect[1];
-        if (rg->rgn_rect[2] < cx1) cx1 = rg->rgn_rect[2];
-        if (rg->rgn_rect[3] < cy1) cy1 = rg->rgn_rect[3];
+    if (dc->has_clip) {
+        if (dc->clip_rect[0] > cx0) cx0 = dc->clip_rect[0];
+        if (dc->clip_rect[1] > cy0) cy0 = dc->clip_rect[1];
+        if (dc->clip_rect[2] < cx1) cx1 = dc->clip_rect[2];
+        if (dc->clip_rect[3] < cy1) cy1 = dc->clip_rect[3];
     }
+    if (cx0 >= cx1 || cy0 >= cy1)
+        return;
+    bool utf8 = is_valid_utf8_multibyte(s, n);
     uint32_t fg = colorref_rgb(dc->text_color);
-    int width = text_width(f, s, n), height = f->ascent + f->descent;
+    int width = text_width_mode(f, s, n, utf8), height = f->ascent + f->descent;
     if (dc->bk_mode == 2) {
         uint32_t bg = colorref_rgb(dc->bk_color);
         for (int py = y; py < y + height; py++)
@@ -730,13 +821,16 @@ static void draw_text(GdiObject *dc, int x, int y, const uint8_t *s, size_t n, c
     }
     bool smooth = t.bpp != 1 && !dc->keyed;
     int pen = x, base = y + f->ascent;
+    uint32_t prev_cp = 0;
+    bool has_prev = false;
 #ifdef HAVE_FREETYPE
     FT_Face ft = ft_select_font(f);
     FT_Int32 load_flags = smooth ? (FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) : (FT_LOAD_RENDER | FT_LOAD_TARGET_MONO);
-    for (size_t i = 0; i < n; i++) {
-        if (i > 0)
-            pen += char_kern(f, s[i - 1], s[i]);
-        if (!FT_Load_Char(ft, (FT_ULong)unicode_of(f, s[i]), load_flags)) {
+    for (size_t i = 0; i < n;) {
+        uint32_t cp = decode_next_cp(f, s, n, &i, utf8);
+        if (has_prev)
+            pen += cp_kern(f, prev_cp, cp);
+        if (!FT_Load_Char(ft, (FT_ULong)cp, load_flags)) {
             FT_GlyphSlot slot = ft->glyph;
             const FT_Bitmap *bm = &slot->bitmap;
             int gw = (int)bm->width, gh = (int)bm->rows;
@@ -769,16 +863,19 @@ static void draw_text(GdiObject *dc, int x, int y, const uint8_t *s, size_t n, c
                 }
             }
         }
-        pen += smooth ? (int)((ft->glyph->advance.x + 32) >> 6) : char_advance(f, s[i]);
+        pen += smooth ? (int)((ft->glyph->advance.x + 32) >> 6) : cp_advance(f, cp);
+        prev_cp = cp;
+        has_prev = true;
     }
 #else
     int k;
     const stbtt_fontinfo *fi = font_face(f, &k);
-    for (size_t i = 0; i < n; i++) {
-        if (i > 0)
-            pen += char_kern(f, s[i - 1], s[i]);
+    for (size_t i = 0; i < n;) {
+        uint32_t cp = decode_next_cp(f, s, n, &i, utf8);
+        if (has_prev)
+            pen += cp_kern(f, prev_cp, cp);
         int gw, gh, ox, oy;
-        unsigned char *g = stbtt_GetCodepointBitmap(fi, f->scale, f->scale, unicode_of(f, s[i]), &gw, &gh, &ox, &oy);
+        unsigned char *g = stbtt_GetCodepointBitmap(fi, f->scale, f->scale, (int)cp, &gw, &gh, &ox, &oy);
         for (int gy = 0; g && gy < gh; gy++)
             for (int gx = 0; gx < gw; gx++) {
                 int a = g[gy * gw + gx], px = pen + ox + gx, py = base + oy + gy;
@@ -792,7 +889,9 @@ static void draw_text(GdiObject *dc, int x, int y, const uint8_t *s, size_t n, c
                 put_rgb(&t, px, py, blend_rgb(get_rgb(&t, px, py), fg, a));
             }
         stbtt_FreeBitmap(g, NULL);
-        pen += char_advance(f, s[i]);
+        pen += cp_advance(f, cp);
+        prev_cp = cp;
+        has_prev = true;
     }
 #endif
     if (f->underline)
@@ -1080,7 +1179,16 @@ static void g_CreateRectRgn(void)
 static void g_SelectClipRgn(void)
 {
     GdiObject *dc = gdi_get(ARG(0), G_DC, "SelectClipRgn");
-    dc->rgn = ARG(1);
+    uint32_t hrgn = ARG(1);
+    dc->rgn = hrgn;
+    if (hrgn && gdi_kind(hrgn) == G_RGN) {
+        /* Win32 SelectClipRgn copies the region so callers can DeleteObject(hrgn) immediately. */
+        GdiObject *rg = gdi_get(hrgn, G_RGN, "SelectClipRgn");
+        dc->has_clip = true;
+        memcpy(dc->clip_rect, rg->rgn_rect, sizeof dc->clip_rect);
+    } else {
+        dc->has_clip = false;
+    }
     RET_STD(2, 2); /* SIMPLEREGION */
 }
 
@@ -1129,15 +1237,26 @@ static void g_GetTextExtentExPointA(void)
     const uint8_t *s = MEM_PTR(ARG(1));
     int count = (int32_t)ARG(2), max_ext = (int32_t)ARG(3);
     uint32_t pfit = ARG(4), pdx = ARG(5), psize = ARG(6);
+    bool utf8 = count > 0 && is_valid_utf8_multibyte(s, (size_t)count);
     int w = 0, fit = 0;
-    for (int i = 0; i < count; i++) {
-        if (i > 0)
-            w += char_kern(f, s[i - 1], s[i]);
-        w += char_advance(f, s[i]);
-        if (pdx)
-            WD(pdx + 4 * (uint32_t)i, (uint32_t)w);
-        if (!pfit || w <= max_ext)
-            fit = i + 1;
+    uint32_t prev_cp = 0;
+    bool has_prev = false;
+    for (int i = 0; i < count;) {
+        int start = i;
+        size_t pos = (size_t)i;
+        uint32_t cp = decode_next_cp(f, s, (size_t)count, &pos, utf8);
+        if (has_prev)
+            w += cp_kern(f, prev_cp, cp);
+        w += cp_advance(f, cp);
+        prev_cp = cp;
+        has_prev = true;
+        for (int k = start; k < (int)pos; k++) {
+            if (pdx)
+                WD(pdx + 4 * (uint32_t)k, (uint32_t)w);
+            if (!pfit || w <= max_ext)
+                fit = k + 1;
+        }
+        i = (int)pos;
     }
     if (pfit)
         WD(pfit, (uint32_t)fit);
@@ -1182,7 +1301,7 @@ int gdi_measure_text(const char *text, int px_size, bool bold)
         return 0;
     GdiObject tmp = {.kind = G_FONT, .height = px_size, .weight = bold ? 700 : 400, .codepage = CP_1252};
     init_font_metrics(&tmp);
-    return text_width(&tmp, (const uint8_t *)text, strlen(text));
+    return text_width_mode(&tmp, (const uint8_t *)text, strlen(text), true);
 }
 
 void gdi_draw_text_rgba(uint32_t *rgba, int w, int h, int x, int y,
@@ -1201,12 +1320,15 @@ void gdi_draw_text_rgba(uint32_t *rgba, int w, int h, int x, int y,
     size_t n = strlen(text);
     const uint8_t *s = (const uint8_t *)text;
     int pen = x, base = y + tmp.ascent;
+    uint32_t prev_cp = 0;
+    bool has_prev = false;
 #ifdef HAVE_FREETYPE
     FT_Face ft = ft_select_font(&tmp);
-    for (size_t i = 0; i < n; i++) {
-        if (i > 0)
-            pen += char_kern(&tmp, s[i - 1], s[i]);
-        if (!FT_Load_Char(ft, (FT_ULong)unicode_of(&tmp, s[i]), FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT)) {
+    for (size_t i = 0; i < n;) {
+        uint32_t cp = decode_next_cp(&tmp, s, n, &i, true);
+        if (has_prev)
+            pen += cp_kern(&tmp, prev_cp, cp);
+        if (!FT_Load_Char(ft, (FT_ULong)cp, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT)) {
             FT_GlyphSlot slot = ft->glyph;
             const FT_Bitmap *bm = &slot->bitmap;
             int gw = (int)bm->width, gh = (int)bm->rows;
@@ -1238,17 +1360,20 @@ void gdi_draw_text_rgba(uint32_t *rgba, int w, int h, int x, int y,
             }
             pen += (int)((slot->advance.x + 32) >> 6);
         } else {
-            pen += char_advance(&tmp, s[i]);
+            pen += cp_advance(&tmp, cp);
         }
+        prev_cp = cp;
+        has_prev = true;
     }
 #else
     int k;
     const stbtt_fontinfo *fi = font_face(&tmp, &k);
-    for (size_t i = 0; i < n; i++) {
-        if (i > 0)
-            pen += char_kern(&tmp, s[i - 1], s[i]);
+    for (size_t i = 0; i < n;) {
+        uint32_t cp = decode_next_cp(&tmp, s, n, &i, true);
+        if (has_prev)
+            pen += cp_kern(&tmp, prev_cp, cp);
         int gw, gh, ox, oy;
-        unsigned char *g = stbtt_GetCodepointBitmap(fi, tmp.scale, tmp.scale, unicode_of(&tmp, s[i]), &gw, &gh, &ox, &oy);
+        unsigned char *g = stbtt_GetCodepointBitmap(fi, tmp.scale, tmp.scale, (int)cp, &gw, &gh, &ox, &oy);
         for (int gy = 0; g && gy < gh; gy++) {
             int py = base + oy + gy;
             if (py < 0 || py >= h)
@@ -1272,7 +1397,9 @@ void gdi_draw_text_rgba(uint32_t *rgba, int w, int h, int x, int y,
             }
         }
         stbtt_FreeBitmap(g, NULL);
-        pen += char_advance(&tmp, s[i]);
+        pen += cp_advance(&tmp, cp);
+        prev_cp = cp;
+        has_prev = true;
     }
 #endif
 }

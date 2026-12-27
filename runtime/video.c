@@ -40,6 +40,7 @@ static float pan_acc_x, pan_acc_y;
 static float pinch_zoom_acc;
 static float map_zoom = 1.0f;
 static bool in_game_map;
+static uint64_t in_game_heartbeat_us;
 #define S3_SIDEBAR_W 216
 #define S3_MINIMAP_TOP_X 328
 #define S3_MINIMAP_BOT_Y 224
@@ -220,12 +221,20 @@ float video_get_map_zoom(void)
 
 void video_set_in_game_map(bool active)
 {
+    if (active)
+        in_game_heartbeat_us = host_time_us();
+    else
+        in_game_heartbeat_us = 0;
     if (in_game_map == active)
         return;
     in_game_map = active;
-    if (!active && map_zoom != 1.0f) {
-        map_zoom = 1.0f;
-        pinch_zoom_acc = 0.0f;
+    if (!active) {
+        pan_acc_x = pan_acc_y = 0.0f;
+        hud_stats_text[0] = 0;
+        if (map_zoom != 1.0f) {
+            map_zoom = 1.0f;
+            pinch_zoom_acc = 0.0f;
+        }
     }
 }
 
@@ -526,6 +535,9 @@ void video_set_mode(int w, int h)
 {
     mode_w = w;
     mode_h = h;
+    /* Switching display mode (e.g. exiting gameplay back to 800x600 menus) leaves the live map. */
+    video_set_in_game_map(false);
+    video_set_hud_stats("");
     if (opt.headless)
         return;
     if (!window) {
@@ -850,12 +862,12 @@ static void hud_bar_rasterize(void)
     if (!hud_stats_text[0])
         return;
     const int scale = 2;
-    const int font_px = 13 * scale;
-    int tw = gdi_measure_text(hud_stats_text, font_px, true);
-    int pw = (tw / scale) + 20;
-    int ph = 24;
-    if (pw < 120) pw = 120;
-    if (pw > 520) pw = 520;
+    const int font_px = 11 * scale;
+    int tw = gdi_measure_text(hud_stats_text, font_px, false);
+    int pw = (tw / scale) + 14;
+    int ph = 18;
+    if (pw < 80) pw = 80;
+    if (pw > 420) pw = 420;
     int rw = pw * scale, rh = ph * scale;
 
     if (hud_pill_w != pw || hud_pill_h != ph || !hud_rgba) {
@@ -871,30 +883,35 @@ static void hud_bar_rasterize(void)
     if (!hud_rgba)
         return;
 
-    /* Translucent deep slate pill + antique gold hairline border */
-    uint32_t bg = 16u | (24u << 8) | (34u << 16) | (212u << 24);
-    uint32_t gold = 204u | (168u << 8) | (70u << 16) | (245u << 24);
-    uint32_t dark = 8u | (12u << 8) | (18u << 16) | (240u << 24);
+    /* Subtle translucent dark pill with a thin muted border */
+    uint32_t bg = 12u | (18u << 8) | (26u << 16) | (156u << 24);
+    uint32_t rim_col = 148u | (134u << 8) | (86u << 16) | (168u << 24);
     for (int y = 0; y < rh; y++) {
         uint32_t *row = hud_rgba + (size_t)y * (size_t)rw;
         for (int x = 0; x < rw; x++) {
-            bool outer = (x < 2 || y < 2 || x >= rw - 2 || y >= rh - 2);
-            bool rim = (!outer && (x < 4 || y < 4 || x >= rw - 4 || y >= rh - 4));
-            row[x] = outer ? dark : (rim ? gold : bg);
+            bool rim = (x < 2 || y < 2 || x >= rw - 2 || y >= rh - 2);
+            row[x] = rim ? rim_col : bg;
         }
     }
     int tx = (rw - tw) / 2;
     int ty = (rh - font_px) / 2 - 1;
-    uint32_t shadow = (210u << 24) | (6u << 16) | (8u << 8) | 12u;
-    uint32_t text_col = (255u << 24) | (250u << 16) | (232u << 8) | 164u;
-    gdi_draw_text_rgba(hud_rgba, rw, rh, tx + 2, ty + 2, hud_stats_text, font_px, true, shadow);
-    gdi_draw_text_rgba(hud_rgba, rw, rh, tx, ty, hud_stats_text, font_px, true, text_col);
+    uint32_t shadow = (180u << 24) | (6u << 16) | (8u << 8) | 12u;
+    uint32_t text_col = (240u << 24) | (236u << 16) | (226u << 8) | 186u;
+    gdi_draw_text_rgba(hud_rgba, rw, rh, tx + 1, ty + 1, hud_stats_text, font_px, false, shadow);
+    gdi_draw_text_rgba(hud_rgba, rw, rh, tx, ty, hud_stats_text, font_px, false, text_col);
     snprintf(hud_rendered_text, sizeof hud_rendered_text, "%s", hud_stats_text);
 }
 
 static bool hud_bar_visible(void)
 {
-    return in_game_map && patch_on(P_HUD_BAR) && hud_stats_text[0] != 0;
+    if (!in_game_map)
+        return false;
+    /* Auto-clear if the in-game tick stopped (e.g. returned to an 800x600 menu or cutscene). */
+    if (in_game_heartbeat_us && (host_time_us() - in_game_heartbeat_us) > 1000000ULL) {
+        video_set_in_game_map(false);
+        return false;
+    }
+    return patch_on(P_HUD_BAR) && hud_stats_text[0] != 0;
 }
 
 static void hud_bar_draw(void)
@@ -982,7 +999,7 @@ static void toast_draw(void)
     float s = (oh >= 1400 ? 3.f : oh >= 700 ? 2.f : 1.f) / f;
     float tw = 8.f * (float)strlen(toast_text) + 12.f;
     float th = 16.f;
-    float top_off = hud_bar_visible() ? 36.f : 6.f;
+    float top_off = hud_bar_visible() ? 28.f : 6.f;
     float x = (pad.x + (float)mode_w) / s - tw - 6.f;
     float y = (pad.y + top_off) / s;
     SDL_SetRenderScale(renderer, s, s);
@@ -1324,8 +1341,12 @@ static void run_wheels(void)
         Wheel *w = &wheels[i];
         if (!w->done && now >= w->ms) {
             rt_log("--wheel %u:%d,%d:%d", w->ms, w->x, w->y, w->notches);
-            window_mouse_move(w->x, w->y);
-            window_mouse_wheel(w->notches);
+            if (options_ui_is_open()) {
+                options_ui_handle_wheel((float)w->notches);
+            } else {
+                window_mouse_move(w->x, w->y);
+                window_mouse_wheel(w->notches);
+            }
             w->done = true;
         }
     }
@@ -1716,8 +1737,7 @@ void video_pump(void)
         }
         case SDL_EVENT_MOUSE_WHEEL: {
             if (options_ui_is_open()) {
-                float wy = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
-                options_ui_handle_wheel(wy);
+                options_ui_handle_wheel(e.wheel.y);
                 break;
             }
             SDL_Keymod mods = SDL_GetModState();
@@ -1727,20 +1747,23 @@ void video_pump(void)
                 pinch_zoom_acc += wy * 0.12f;
                 break;
             }
-            if (patch_on(P_TWO_FINGER_PAN)) {
+            if (in_game_map && patch_on(P_TWO_FINGER_PAN)) {
                 /* SDL3 wheel x is positive right, y is positive up (away from user);
                  * on macOS Natural Scrolling, dragging fingers right yields x < 0 (viewport left)
                  * and dragging fingers up yields y < 0 (viewport down -> +dy). */
                 pan_acc_x += e.wheel.x;
                 pan_acc_y -= e.wheel.y;
             }
-            /* whole notches; touchpads deliver fractions */
-            static float acc;
-            acc += e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
-            int notches = (int)acc;
-            if (notches) {
-                acc -= (float)notches;
-                window_mouse_wheel(notches);
+            if (!in_game_map) {
+                /* Forward smooth fractional wheel deltas to Win32 WM_MOUSEWHEEL for
+                 * S3's scrollable lists and text boxes, preserving OS scroll direction. */
+                static float wheel_acc;
+                wheel_acc += e.wheel.y * 120.0f;
+                int delta = (int)wheel_acc;
+                if (delta) {
+                    wheel_acc -= (float)delta;
+                    window_wheel_delta(delta);
+                }
             }
             break;
         }

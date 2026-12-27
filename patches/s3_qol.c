@@ -611,7 +611,7 @@ static void handle_hud_stats(uint32_t game_ui, uint32_t world)
     uint32_t max_s = RD(world + 0x12a5e5c);
     if (max_s > 16384u) max_s = 16384u;
 
-    uint32_t soldiers = 0, idle_carriers = 0, specs = 0;
+    uint32_t soldiers = 0, idle_carriers = 0;
     for (uint32_t sid = 1; sid <= max_s; sid++) {
         uint32_t sp = world + 0x12a5e60u + sid * 64u;
         if (RB(sp) != (uint8_t)local_player)
@@ -621,8 +621,6 @@ static void handle_hud_stats(uint32_t game_ui, uint32_t world)
             uint16_t st = RW(sp + 0x0e);
             if (st == 1u || st == 2u)
                 idle_carriers++;
-        } else if (t == 0x16u || t == 0x17u || t == 0x24u || t == 0x28u) {
-            specs++;
         } else if (t < 64) {
             uint32_t cls = RD(0x658f64u + (uint32_t)t * 4u);
             if (cls >= 1u && cls <= 3u)
@@ -642,16 +640,14 @@ static void handle_hud_stats(uint32_t game_ui, uint32_t world)
     else
         snprintf(clk, sizeof clk, "%02u:%02u", mins, srem);
 
-    char buf[144];
-    int n = snprintf(buf, sizeof buf, "%s  |  Soldiers: %u  |  Idle: %u", clk, soldiers, idle_carriers);
-    if (specs > 0 && n > 0 && (size_t)n < sizeof buf)
-        n += snprintf(buf + n, sizeof buf - (size_t)n, "  |  Spec: %u", specs);
+    char buf[120];
+    int n = snprintf(buf, sizeof buf, "%s | %u sol | %u idle", clk, soldiers, idle_carriers);
     if (paused && n > 0 && (size_t)n < sizeof buf)
-        n += snprintf(buf + n, sizeof buf - (size_t)n, "  |  PAUSED");
+        n += snprintf(buf + n, sizeof buf - (size_t)n, " | PAUSED");
     else if (game_speed > 1 && n > 0 && (size_t)n < sizeof buf)
-        n += snprintf(buf + n, sizeof buf - (size_t)n, "  |  %dx", game_speed);
+        n += snprintf(buf + n, sizeof buf - (size_t)n, " | %dx", game_speed);
     if (zpct > 101 && n > 0 && (size_t)n < sizeof buf)
-        snprintf(buf + n, sizeof buf - (size_t)n, "  |  %d%%", zpct);
+        snprintf(buf + n, sizeof buf - (size_t)n, " | %d%%", zpct);
     video_set_hud_stats(buf);
 }
 
@@ -993,6 +989,8 @@ static void set_widget_rect(uint32_t widget, int x1, int y1, int x2, int y2, uin
 /* VCMainMenu::VCMainMenu(arg0, arg1, arg2): stdcall-thiscall returning this in EAX */
 MOD_REPLACE(00474010)
 {
+    video_set_in_game_map(false);
+    video_set_hud_stats("");
     MOD_ORIGINAL(00474010);
     uint32_t mm = EAX;
     if (!mm)
@@ -1065,6 +1063,139 @@ MOD_REPLACE(0044cd00)
         return;
     }
     MOD_ORIGINAL(0044cd00);
+}
+
+/* Native mouse wheel / two-finger scroll support for ALL S3 menu scrollable lists & text boxes.
+ * S3 (1998) never wired WM_MOUSEWHEEL (0x020A) into its VCListBox/VCTextArea/VCListView widgets,
+ * which all embed a VCScrollBar (constructed at 0x41df70, destroyed at 0x41e210, scrolled via 0x41e290). */
+typedef struct {
+    uint32_t sb;
+    uint32_t parent;
+    uint32_t paint_seq;
+} UiScrollEntry;
+
+#define MAX_UI_SCROLLBARS 64
+static UiScrollEntry ui_scrollbars[MAX_UI_SCROLLBARS];
+static int ui_scrollbar_count;
+static uint32_t ui_paint_seq;
+static int ui_wheel_acc;
+
+static uint32_t vc_widget_of(uint32_t obj)
+{
+    if (obj < 0x00100000u || obj > 0x7fff0000u)
+        return 0;
+    uint32_t vb = RD(obj + 4u);
+    if (vb < 0x00650000u || vb > 0x006b0000u)
+        return 0;
+    int32_t off = (int32_t)RD(vb + 4u);
+    if (off < 0 || off > 0x2000)
+        return 0;
+    uint32_t w = obj + 4u + (uint32_t)off;
+    uint32_t vt = RD(w);
+    return (vt >= 0x00650000u && vt <= 0x006b0000u) ? w : 0;
+}
+
+/* VCScrollBar::VCScrollBar(rect, arg1, arg2): register live scrollbars with their parent widget */
+MOD_REPLACE(0041df70)
+{
+    uint32_t sb = ECX;
+    uint32_t ret_addr = RD(ESP);
+    uint32_t parent = 0;
+    if (ret_addr == 0x0041eaf9u || ret_addr == 0x004205d3u)
+        parent = sb - 0xc0u;   /* VCListBox / VCTextArea */
+    else if (ret_addr == 0x0042369bu)
+        parent = sb - 0x198u;  /* VCListView */
+
+    MOD_ORIGINAL(0041df70);
+
+    if (!sb)
+        return;
+    for (int i = 0; i < ui_scrollbar_count; i++) {
+        if (ui_scrollbars[i].sb == sb) {
+            ui_scrollbars[i].parent = parent;
+            ui_scrollbars[i].paint_seq = ++ui_paint_seq;
+            return;
+        }
+    }
+    if (ui_scrollbar_count < MAX_UI_SCROLLBARS)
+        ui_scrollbars[ui_scrollbar_count++] = (UiScrollEntry){sb, parent, ++ui_paint_seq};
+}
+
+/* VCScrollBar::~VCScrollBar(): ECX is sb + 0xb8 */
+MOD_REPLACE(0041e210)
+{
+    uint32_t sb = ECX - 0xb8u;
+    for (int i = 0; i < ui_scrollbar_count; i++) {
+        if (ui_scrollbars[i].sb == sb) {
+            ui_scrollbars[i] = ui_scrollbars[--ui_scrollbar_count];
+            break;
+        }
+    }
+    MOD_ORIGINAL(0041e210);
+}
+
+/* VCWidget::Paint(): bump paint_seq for topmost-dialog disambiguation */
+MOD_REPLACE(00415aa0)
+{
+    uint32_t w = ECX;
+    for (int i = 0; i < ui_scrollbar_count; i++) {
+        uint32_t pw = ui_scrollbars[i].parent ? vc_widget_of(ui_scrollbars[i].parent) : 0;
+        uint32_t sw = vc_widget_of(ui_scrollbars[i].sb);
+        if (w == pw || w == sw) {
+            ui_scrollbars[i].paint_seq = ++ui_paint_seq;
+            break;
+        }
+    }
+    MOD_ORIGINAL(00415aa0);
+}
+
+/* Main window message handler: route WM_MOUSEWHEEL (0x020A) to the scrollable list under cursor */
+MOD_REPLACE(0045c860)
+{
+    if (ARG(1) == 0x020au && ui_scrollbar_count > 0) {
+        int16_t delta = (int16_t)(ARG(2) >> 16);
+        int mx = (int16_t)(ARG(3) & 0xffffu);
+        int my = (int16_t)(ARG(3) >> 16);
+        ui_wheel_acc += (int)delta;
+        int lines = ui_wheel_acc / 40; /* 120 (1 notch) = 3 lines; trackpad steps 1 line smoothly */
+        if (lines != 0) {
+            ui_wheel_acc -= lines * 40;
+            uint32_t best_sb = 0;
+            uint32_t best_seq = 0;
+            for (int i = 0; i < ui_scrollbar_count; i++) {
+                uint32_t sb = ui_scrollbars[i].sb;
+                uint32_t sw = vc_widget_of(sb);
+                uint32_t pw = ui_scrollbars[i].parent ? vc_widget_of(ui_scrollbars[i].parent) : sw;
+                if (!sw || !pw)
+                    continue;
+                if (RD(sw + 0x18u) == 0 || RD(pw + 0x18u) == 0)
+                    continue;
+                int32_t total = (int32_t)RD(sb + 0x2e0u);
+                int32_t page = (int32_t)RD(sb + 0x2e8u);
+                if (total <= page)
+                    continue;
+                int32_t l = (int32_t)RD(pw + 8u);
+                int32_t t = (int32_t)RD(pw + 12u);
+                int32_t r = (int32_t)RD(pw + 16u);
+                int32_t b = (int32_t)RD(pw + 20u);
+                if (mx >= l && mx < r && my >= t && my < b) {
+                    if (!best_sb || ui_scrollbars[i].paint_seq >= best_seq) {
+                        best_sb = sb;
+                        best_seq = ui_scrollbars[i].paint_seq;
+                    }
+                }
+            }
+            if (best_sb) {
+                call_thiscall_1(0x0041e290u, best_sb, (uint32_t)(-lines));
+                MOD_RETURN(16, 0);
+                return;
+            }
+        } else {
+            MOD_RETURN(16, 0);
+            return;
+        }
+    }
+    MOD_ORIGINAL(0045c860);
 }
 
 /* Main in-game UI/input tick handler: ECX = game_ui */

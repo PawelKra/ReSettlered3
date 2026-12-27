@@ -83,7 +83,7 @@ static const PatchDef patch_defs[P_COUNT] = {
     /* automatically pause single-player matches when window loses focus (patches/s3_qol.c) */
     [P_AUTO_PAUSE] = {"auto_pause", 0, PATCH_COMFORT},
     /* compact top-right in-game economy & military status bar (patches/s3_qol.c, runtime/video.c) */
-    [P_HUD_BAR] = {"hud_bar", 1, PATCH_COMFORT},
+    [P_HUD_BAR] = {"hud_bar", 0, PATCH_COMFORT},
     /* atmospheric stone backdrop & gold frame around 4:3 menus on widescreen displays (runtime/video.c) */
     [P_MENU_BACKDROP] = {"menu_backdrop", 1, PATCH_COMFORT},
 };

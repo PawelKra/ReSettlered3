@@ -103,8 +103,8 @@ static const OptItem items[] = {
      SET_SCALE_FILTER, SCALE_SHARP_PIXEL, 0, 0, 1, "", scale_filter_labels, scale_filter_vals, 4, ID_SCALE_FILTER},
     {TAB_DISPLAY, ITEM_BOOL, "Widescreen Menu Frame", "Atmospheric stone backdrop around 4:3 menus & briefings",
      "menu_backdrop", 1, 0, 1, 1, "", NULL, NULL, 0, ID_MENU_BACKDROP},
-    {TAB_DISPLAY, ITEM_BOOL, "Compact In-Game HUD", "Top-right clock, soldiers, idle carriers, speed & zoom (L)",
-     "hud_bar", 1, 0, 1, 1, "", NULL, NULL, 0, ID_HUD_BAR},
+    {TAB_DISPLAY, ITEM_BOOL, "Compact In-Game HUD", "Subtle top-right clock, soldiers & idle count (L to toggle)",
+     "hud_bar", 0, 0, 1, 1, "", NULL, NULL, 0, ID_HUD_BAR},
     {TAB_DISPLAY, ITEM_BOOL, "VSync", "Synchronize frame presentation with display refresh",
      SET_VSYNC, 1, 0, 1, 1, "", NULL, NULL, 0, ID_VSYNC},
     {TAB_DISPLAY, ITEM_BOOL, "Show FPS Overlay", "Display frame rate and timing in top-left corner",
@@ -173,6 +173,8 @@ static bool ui_open;
 static int active_tab = TAB_DISPLAY;
 static int hover_x = -1, hover_y = -1;
 static int drag_item_idx = -1;
+static bool drag_map_sb;
+static float map_wheel_acc;
 static char status_note[112];
 
 static uint32_t *panel_rgba;
@@ -627,16 +629,30 @@ static void render_maps_tab(void)
             draw_bevel(list_x + 8, ry + 8, 36, 22, 1, 96, 116, 138, 14, 20, 28);
             draw_text_centered(list_x + 8, ry + 8, 36, 22, pbuf, 12, true, argb32(255, 245, 212, 118));
 
-            /* Map display name (strip .map and clip cleanly) */
-            char dname[64];
+            /* Map display name (strip .map and ellipsize by exact rendered pixel width) */
+            char dname[96];
             snprintf(dname, sizeof dname, "%s", it->name);
             size_t dn = strlen(dname);
             if (dn > 4 && strcasecmp(dname + dn - 4, ".map") == 0)
                 dname[dn - 4] = 0;
-            if (strlen(dname) > 40) {
-                dname[38] = '.';
-                dname[39] = '.';
-                dname[40] = 0;
+            int max_name_px = (list_w - 178 - 54 - 12) * UI_SCALE;
+            if (gdi_measure_text(dname, 14 * UI_SCALE, true) > max_name_px) {
+                size_t len = strlen(dname);
+                while (len > 1) {
+                    len--;
+                    /* Do not cut in the middle of a multi-byte UTF-8 character */
+                    while (len > 1 && ((unsigned char)dname[len] & 0xc0u) == 0x80u)
+                        len--;
+                    char tmp[96];
+                    if (len + 4 > sizeof tmp)
+                        continue;
+                    memcpy(tmp, dname, len);
+                    memcpy(tmp + len, "...", 4);
+                    if (gdi_measure_text(tmp, 14 * UI_SCALE, true) <= max_name_px) {
+                        memcpy(dname, tmp, len + 4);
+                        break;
+                    }
+                }
             }
             draw_text_shadow(list_x + 54, ry + 11, dname, 14, true, argb32(255, 240, 234, 214));
 
@@ -889,6 +905,8 @@ void options_ui_open(void)
         return;
     ui_open = true;
     drag_item_idx = -1;
+    drag_map_sb = false;
+    map_wheel_acc = 0.0f;
     status_note[0] = 0;
     if (active_tab == TAB_MAPS)
         map_browser_ensure_loaded();
@@ -903,6 +921,8 @@ void options_ui_close(void)
         return;
     ui_open = false;
     drag_item_idx = -1;
+    drag_map_sb = false;
+    map_wheel_acc = 0.0f;
     hover_x = hover_y = -1;
     video_redraw();
 }
@@ -961,14 +981,20 @@ bool options_ui_handle_wheel(float wy)
         return false;
     if (active_tab == TAB_MAPS && map_filtered_count > MAP_VISIBLE_ROWS) {
         int max_scroll = map_filtered_count - MAP_VISIBLE_ROWS;
-        int delta = wy > 0.0f ? -2 : (wy < 0.0f ? 2 : 0);
-        int next = map_scroll + delta;
-        if (next < 0) next = 0;
-        if (next > max_scroll) next = max_scroll;
-        if (next != map_scroll) {
-            map_scroll = next;
-            dirty = true;
-            video_redraw();
+        /* Smooth fractional accumulator: 1 wheel notch (~1.0) = 3 rows, trackpad micro-swipes = 1 row.
+         * wy > 0 scrolls up (toward top), wy < 0 scrolls down (toward bottom), matching OS scroll direction. */
+        map_wheel_acc += wy * 3.0f;
+        int lines = (int)map_wheel_acc;
+        if (lines) {
+            map_wheel_acc -= (float)lines;
+            int next = map_scroll - lines;
+            if (next < 0) next = 0;
+            if (next > max_scroll) next = max_scroll;
+            if (next != map_scroll) {
+                map_scroll = next;
+                dirty = true;
+                video_redraw();
+            }
         }
     }
     return true;
@@ -1045,6 +1071,23 @@ bool options_ui_handle_key(int scancode, uint16_t mod, bool down)
     return true;
 }
 
+static void update_map_scroll_from_y(int py)
+{
+    if (map_filtered_count <= MAP_VISIBLE_ROWS)
+        return;
+    int max_s = map_filtered_count - MAP_VISIBLE_ROWS;
+    float frac = (float)(py - MAP_LIST_Y) / (float)MAP_LIST_H;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    int next = (int)lroundf(frac * (float)max_s);
+    if (next < 0) next = 0;
+    if (next > max_s) next = max_s;
+    if (next != map_scroll) {
+        map_scroll = next;
+        dirty = true;
+    }
+}
+
 bool options_ui_handle_mouse_move(int x, int y, int view_w, int view_h)
 {
     if (!ui_open)
@@ -1058,6 +1101,8 @@ bool options_ui_handle_mouse_move(int x, int y, int view_w, int view_h)
         hover_y = py;
         if (drag_item_idx >= 0)
             update_slider_from_x(drag_item_idx, px);
+        if (drag_map_sb && active_tab == TAB_MAPS)
+            update_map_scroll_from_y(py);
         dirty = true;
         video_redraw();
     }
@@ -1111,16 +1156,13 @@ static bool handle_maps_click(int px, int py)
         return true;
     }
 
-    /* Scrollbar click */
+    /* Scrollbar click & drag */
     int list_x = CONTENT_X + 12;
     int list_w = CONTENT_W - 38;
     int sb_x = list_x + list_w + 4;
     if (map_filtered_count > MAP_VISIBLE_ROWS && pt_in(px, py, sb_x, MAP_LIST_Y, 14, MAP_LIST_H)) {
-        int max_s = map_filtered_count - MAP_VISIBLE_ROWS;
-        float frac = (float)(py - MAP_LIST_Y) / (float)MAP_LIST_H;
-        map_scroll = (int)lroundf(frac * (float)max_s);
-        if (map_scroll < 0) map_scroll = 0;
-        if (map_scroll > max_s) map_scroll = max_s;
+        drag_map_sb = true;
+        update_map_scroll_from_y(py);
         dirty = true;
         video_redraw();
         return true;
@@ -1162,8 +1204,9 @@ bool options_ui_handle_mouse_button(int button, bool down, int x, int y, int vie
     if (button != 0)
         return true;
     if (!down) {
-        if (drag_item_idx >= 0) {
+        if (drag_item_idx >= 0 || drag_map_sb) {
             drag_item_idx = -1;
+            drag_map_sb = false;
             dirty = true;
             video_redraw();
         }

@@ -33,7 +33,7 @@ A native macOS (Apple Silicon `arm64`) & Linux / Steam Deck static recompilation
 
 - **Native Apple Silicon (`arm64`) `.app` & Linux / Steam Deck support**: Clickable macOS `.dmg` installer (zero Homebrew required), full-bleed macOS squircle icon extracted from your game files (`make app`), and one-command Linux / Steam Deck installer (`tools/install_linux.sh`).
 - **Widescreen gameplay, smooth Map Zoom & pixel-art filters**: Expands the `1024×768` game mode horizontally to match your display aspect ratio (e.g., `1184×768` on MacBook displays, `1368×768` on 16:9, up to `1920×768`) while keeping the `216×768` sidebar pixel-perfect, plus smooth `100%`–`250%` map zoom (trackpad pinch, `Cmd+Wheel`, or `=` / `-` / `Cmd+0`), 4 scaling filters (`Sharp Pixel`, `Smooth`, real-time **`Crisp 2x (EPX)`**, `Nearest`), and an atmospheric stone-and-gold **Widescreen Menu Frame** around 4:3 menus and briefings.
-- **Crisp typography & compact in-game HUD**: FreeType bytecode-hinted anti-aliased rendering for menus and dialogs, monochrome-hinted 1-bpp rendering for S3 HUD/tutorial text, and a toggleable top-right **Compact In-Game HUD** (`L`) showing game clock, total soldiers, idle carriers, specialists, speed/pause badge, and zoom level.
+- **Crisp typography, clipped lists & optional in-game HUD**: FreeType bytecode-hinted anti-aliased rendering for menus and dialogs (with proper Win32 clip regions and UTF-8 map filename support), smooth mouse-wheel/trackpad scrolling on all scrollable lists, monochrome-hinted 1-bpp rendering for S3 HUD/tutorial text, and an optional subtle top-right **Compact In-Game HUD** (`L` to toggle) showing game clock, soldiers, idle carriers, speed/pause, and zoom.
 - **Built-in 6-tab Options & Community Map Browser**: Accessible from the **Options** button on the Main Menu or anytime (including in-game) via `Cmd+,` (`Ctrl+,` on Linux) — `Display`, `Audio`, `Controls`, `Gameplay`, `Modern`, and **`Maps`** (browse, search, filter by player count, and one-click install/remove 740+ community maps from [`settlers-united/s3-maps`](https://github.com/settlers-united/s3-maps) right inside the game). Changes apply live and persist automatically to `settings.ini`.
 - **Multi-language & broader 1.60 compatibility**: Automatically detects localized GOG language installations (English, Deutsch, Français, Español, Italiano, Polski, Korean, Japanese) with an in-game Language override, and accepts GOG 1.60 Ultimate Collection, `S3_multi.EXE`, and compatible 1.60 Gold/CD builds.
 - **Full video & audio support**: Indeo 5 AVI intro and campaign cutscenes (via FFmpeg), mission briefing voiceovers, DirectSound SFX with master volume control, and full OGG Vorbis CD soundtrack (`MUSIC/Track02.ogg`–`Track14.ogg`).
@@ -165,7 +165,8 @@ ReSettlered III implements DirectPlay 6 (`IDirectPlay4A` / `IDirectPlayLobby2A`)
 ## Controls & Shortcuts
 
 - **Options & Community Map Browser**: Click **Options** on the Main Menu or press `Cmd+,` (`Ctrl+,` on Linux) anytime — open the **Maps** tab to search, filter, and install 740+ community maps live
-- **Compact In-Game HUD Bar**: Press `L` in-game to toggle the top-right status pill (game clock, soldiers, idle carriers, specialists, speed/pause, zoom)
+- **Compact In-Game HUD Bar** (off by default): Press `L` in-game to toggle the subtle top-right status pill (game clock, soldiers, idle carriers, speed/pause, zoom)
+- **Native Scrollable List Scrolling**: Mouse wheel and two-finger trackpad scrolling work directly on all Settlers III map pickers, save/load lists, and scrollable dialogs, as well as the Options → Maps browser
 - **Map Panning & Zoom**:
   - Two-finger trackpad swipe (smooth 2D scrolling matching macOS Natural Scrolling)
   - `W` / `A` / `S` / `D` keys (automatically disabled while typing in chat or dialogs)
@@ -215,7 +216,7 @@ All options below can be configured from the in-game **Options** menu (`Cmd+,`),
 | `display_height` | `0` | Custom height (`768` recommended, `0` = `768`) |
 | `scale_filter` | `0` | `0` = Sharp Pixel, `1` = Smooth bilinear, `2` = Crisp 2× (EPX), `3` = Nearest |
 | `menu_backdrop` | `1` | Atmospheric stone-and-gold frame around 4:3 menus on widescreen displays |
-| `hud_bar` | `1` | Compact top-right in-game HUD pill (clock, soldiers, idle carriers, speed, zoom; `L`) |
+| `hud_bar` | `0` | Optional subtle top-right in-game HUD pill (clock, soldiers, idle carriers, speed, zoom; `L`) |
 | `vsync` | `1` | Sync presentation to display refresh |
 | `show_fps` | `0` | Show frame rate / frame time overlay in top-left corner |
 | `sfx_volume` | `100` | Master volume for DirectSound SFX & voices (`0`–`100`) |
