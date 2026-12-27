@@ -385,6 +385,7 @@ void video_apply_hud_bar(void);
 void video_apply_menu_backdrop(void);
 void video_set_hud_stats(const char *text);
 void video_redraw(void);
+void video_request_redraw(void);
 void widescreen_refresh(void);
 /* In-game / main-menu Options modal overlay (options_ui.c) */
 void options_ui_open(void);

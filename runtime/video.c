@@ -65,7 +65,9 @@ static int hud_pill_w, hud_pill_h;
 static SDL_Texture *epx_tex;
 static uint16_t *epx_buf;
 static int epx_w, epx_h;
+static bool epx_dirty = true;
 static SDL_Texture *backdrop_tex;
+static bool redraw_pending;
 void options_ui_render(SDL_Renderer *renderer, int view_w, int view_h);
 
 #if SDL_VERSION_ATLEAST(3, 4, 0)
@@ -134,12 +136,12 @@ void video_set_hud_stats(const char *text)
 
 void video_apply_hud_bar(void)
 {
-    video_redraw();
+    video_request_redraw();
 }
 
 void video_apply_menu_backdrop(void)
 {
-    video_redraw();
+    video_request_redraw();
 }
 
 void video_set_key_hook(bool (*hook)(int scancode, uint16_t mod, bool down))
@@ -211,7 +213,7 @@ void video_set_map_zoom(float zoom)
     if (zoom == map_zoom)
         return;
     map_zoom = zoom;
-    video_redraw();
+    video_request_redraw();
 }
 
 float video_get_map_zoom(void)
@@ -1015,6 +1017,7 @@ static void toast_draw(void)
 
 static void present(void)
 {
+    redraw_pending = false;
 #ifdef __ANDROID__
     draw_hud();
 #endif
@@ -1037,6 +1040,8 @@ static void update_epx_texture(int w, int h)
     if (active_scale_filter() != SCALE_CRISP_EPX)
         return;
     int ew = w * 2, eh = h * 2;
+    if (!epx_dirty && epx_tex && epx_w == ew && epx_h == eh)
+        return;
     if (!epx_tex || epx_w != ew || epx_h != eh) {
         if (epx_tex)
             SDL_DestroyTexture(epx_tex);
@@ -1059,11 +1064,18 @@ static void update_epx_texture(int w, int h)
         for (int y = 0; y < eh; y++)
             memcpy((uint8_t *)px + (size_t)y * (size_t)pitch, epx_buf + (size_t)y * (size_t)ew, (size_t)ew * 2);
         SDL_UnlockTexture(epx_tex);
+        epx_dirty = false;
     }
+}
+
+void video_request_redraw(void)
+{
+    redraw_pending = true;
 }
 
 void video_redraw(void)
 {
+    redraw_pending = false;
     if (!window)
         return;
     if (!options_ui_is_open()) {
@@ -1085,16 +1097,17 @@ void video_redraw(void)
 
 void video_apply_scaling(void)
 {
+    epx_dirty = true;
     if (texture) {
         SDL_SetTextureScaleMode(texture, sdl_scale_mode_for_filter(active_scale_filter()));
-        video_redraw();
+        video_request_redraw();
     }
 }
 
 void video_apply_show_fps(void)
 {
     stats.shown = settings_get(SET_SHOW_FPS, 0);
-    video_redraw();
+    video_request_redraw();
 }
 
 void video_present_gpu(GpuTex *t, int w, int h)
@@ -1195,6 +1208,7 @@ static void present_rgb565_host(const uint16_t *src_pixels, int pitch_bytes, int
             out[w] = in[w - 1];
     }
     SDL_UnlockTexture(texture);
+    epx_dirty = true;
     update_epx_texture(w, h);
     draw_frame(texture);
     present();
@@ -1607,6 +1621,11 @@ void video_pump(void)
             continue;
 #endif
         switch (e.type) {
+        case SDL_EVENT_WINDOW_EXPOSED:
+        case SDL_EVENT_WINDOW_RESIZED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            redraw_pending = true;
+            break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
 #ifdef __ANDROID__
             android_cancel_touch();
@@ -1776,6 +1795,10 @@ void video_pump(void)
         default:
             break;
         }
+    }
+    if (redraw_pending) {
+        redraw_pending = false;
+        video_redraw();
     }
 }
 

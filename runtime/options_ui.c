@@ -172,12 +172,14 @@ static const OptItem items[] = {
 static bool ui_open;
 static int active_tab = TAB_DISPLAY;
 static int hover_x = -1, hover_y = -1;
+static int last_hover_id;
 static int drag_item_idx = -1;
 static bool drag_map_sb;
 static float map_wheel_acc;
 static char status_note[112];
 
 static uint32_t *panel_rgba;
+static uint32_t *panel_bg_rgba;
 static SDL_Texture *panel_tex;
 static SDL_Renderer *panel_tex_renderer;
 static bool dirty = true;
@@ -711,12 +713,14 @@ static void render_maps_tab(void)
     draw_button(sp_x, MAP_FOOT_Y + 2, 180, 30, "Install 12 Starter Maps", sp_hov, !map_offline, 12);
 }
 
-static void render_panel_rgba(void)
+static void render_static_bg(void)
 {
-    if (!panel_rgba)
-        panel_rgba = malloc((size_t)TEX_W * TEX_H * 4);
-    if (!panel_rgba)
+    if (!panel_bg_rgba)
+        panel_bg_rgba = malloc((size_t)TEX_W * TEX_H * 4);
+    if (!panel_bg_rgba)
         return;
+    uint32_t *saved = panel_rgba;
+    panel_rgba = panel_bg_rgba;
 
     /* Main slate-blue stone panel */
     fill_stone(0, 0, PANEL_W, PANEL_H, 36, 54, 74, 14);
@@ -735,6 +739,25 @@ static void render_panel_rgba(void)
     draw_bevel(18, 13, PANEL_W - 64, 34, 1, 16, 22, 30, 82, 104, 128);
     draw_text_shadow(30, 18, "Options", 23, true, argb32(255, 245, 142, 46));
     draw_text_shadow(130, 24, "ReSettlered III", 14, false, argb32(255, 164, 184, 206));
+
+    /* Recessed content container */
+    fill_stone(CONTENT_X, CONTENT_Y, CONTENT_W, CONTENT_H, 18, 27, 38, 6);
+    draw_bevel(CONTENT_X, CONTENT_Y, CONTENT_W, CONTENT_H, 1, 168, 136, 54, 120, 94, 34);
+    draw_outline(CONTENT_X + 1, CONTENT_Y + 1, CONTENT_W - 2, CONTENT_H - 2, 10, 14, 20, 220);
+
+    panel_rgba = saved;
+}
+
+static void render_panel_rgba(void)
+{
+    if (!panel_rgba)
+        panel_rgba = malloc((size_t)TEX_W * TEX_H * 4);
+    if (!panel_rgba)
+        return;
+    if (!panel_bg_rgba)
+        render_static_bg();
+    if (panel_bg_rgba)
+        memcpy(panel_rgba, panel_bg_rgba, (size_t)TEX_W * TEX_H * 4);
 
     bool close_hov = pt_in(hover_x, hover_y, CLOSE_X, CLOSE_Y, CLOSE_W, CLOSE_H);
     draw_button(CLOSE_X, CLOSE_Y, CLOSE_W, CLOSE_H, "X", close_hov, false, 15);
@@ -757,11 +780,6 @@ static void render_panel_rgba(void)
                                hov ? argb32(255, 248, 232, 168) : argb32(255, 198, 210, 224));
         }
     }
-
-    /* Recessed content container */
-    fill_stone(CONTENT_X, CONTENT_Y, CONTENT_W, CONTENT_H, 18, 27, 38, 6);
-    draw_bevel(CONTENT_X, CONTENT_Y, CONTENT_W, CONTENT_H, 1, 168, 136, 54, 120, 94, 34);
-    draw_outline(CONTENT_X + 1, CONTENT_Y + 1, CONTENT_W - 2, CONTENT_H - 2, 10, 14, 20, 220);
 
     if (active_tab == TAB_MAPS) {
         render_maps_tab();
@@ -882,7 +900,82 @@ static void render_panel_rgba(void)
     dirty = false;
 }
 
-static void update_slider_from_x(int item_idx, int px)
+static int compute_hover_id(int px, int py)
+{
+    if (pt_in(px, py, CLOSE_X, CLOSE_Y, CLOSE_W, CLOSE_H))
+        return 1;
+    if (pt_in(px, py, RESET_X, RESET_Y, RESET_W, RESET_H))
+        return 2;
+    if (pt_in(px, py, DONE_X, DONE_Y, DONE_W, DONE_H))
+        return 3;
+    for (int t = 0; t < TAB_COUNT; t++) {
+        int tx = TAB_X0 + t * (TAB_W + TAB_GAP);
+        if (pt_in(px, py, tx, TAB_Y, TAB_W, TAB_H))
+            return 10 + t;
+    }
+    if (active_tab == TAB_MAPS) {
+        if (map_search[0] && pt_in(px, py, MAP_SEARCH_X + MAP_SEARCH_W - 22, MAP_BAR_Y + 3, 19, 22))
+            return 100;
+        int fx = MAP_SEARCH_X + MAP_SEARCH_W + 10;
+        for (int f = 0; f < 5; f++) {
+            if (pt_in(px, py, fx, MAP_BAR_Y, 44, MAP_SEARCH_H))
+                return 101 + f;
+            fx += 49;
+        }
+        if (pt_in(px, py, CONTENT_X + CONTENT_W - 102, MAP_BAR_Y, 90, MAP_SEARCH_H))
+            return 110;
+        if (pt_in(px, py, CONTENT_X + CONTENT_W - 192, MAP_FOOT_Y + 2, 180, 30))
+            return 111;
+        int list_x = CONTENT_X + 12;
+        int list_w = CONTENT_W - 38;
+        int bx = list_x + list_w - 108;
+        for (int r = 0; r < MAP_VISIBLE_ROWS; r++) {
+            int fi = map_scroll + r;
+            if (fi >= map_filtered_count)
+                break;
+            const MapBrowserItem *it = &map_cache[map_filtered[fi]];
+            int by = MAP_LIST_Y + r * MAP_ROW_H + 6;
+            if (it->installed && it->removable && pt_in(px, py, bx + 68, by, 30, 26))
+                return 120 + r * 2;
+            if (!it->installed && !it->downloading && pt_in(px, py, bx, by, 98, 26))
+                return 120 + r * 2 + 1;
+        }
+        return 0;
+    }
+    int idxs[10], count = 0;
+    get_tab_items(active_tab, idxs, &count);
+    int row_h = tab_row_height(count);
+    int ch = count > 6 ? 28 : 30;
+    for (int r = 0; r < count; r++) {
+        const OptItem *it = &items[idxs[r]];
+        int ry = ROW_TOP + r * row_h;
+        int cy = ry + (row_h - ch) / 2;
+        if (it->kind == ITEM_BOOL) {
+            int bw = 82, bx_off = CTRL_X + 60, bx_on = bx_off + bw + 6;
+            if (pt_in(px, py, bx_off, cy, bw, ch))
+                return 200 + r * 4;
+            if (pt_in(px, py, bx_on, cy, bw, ch))
+                return 200 + r * 4 + 1;
+        } else if (it->kind == ITEM_CHOICE) {
+            int aw = 28, lx = CTRL_X + 16, rx = lx + aw + 4 + 154 + 4;
+            if (pt_in(px, py, lx, cy, aw, ch))
+                return 200 + r * 4;
+            if (pt_in(px, py, rx, cy, aw, ch))
+                return 200 + r * 4 + 1;
+        } else if (it->kind == ITEM_SLIDER) {
+            int bw = 24, mx = CTRL_X, tx = mx + bw + 8, tw = 122, pxx = tx + tw + 8;
+            if (pt_in(px, py, mx, cy + 2, bw, ch - 4))
+                return 200 + r * 4;
+            if (pt_in(px, py, pxx, cy + 2, bw, ch - 4))
+                return 200 + r * 4 + 1;
+            if (pt_in(px, py, tx - 2, cy, tw + 4, ch))
+                return 200 + r * 4 + 2;
+        }
+    }
+    return 0;
+}
+
+static bool update_slider_from_x(int item_idx, int px)
 {
     const OptItem *it = &items[item_idx];
     int tx = CTRL_X + 24 + 8, tw = 122;
@@ -893,8 +986,11 @@ static void update_slider_from_x(int item_idx, int px)
     int stepped = it->min_v + ((raw - it->min_v + it->step / 2) / it->step) * it->step;
     if (stepped < it->min_v) stepped = it->min_v;
     if (stepped > it->max_v) stepped = it->max_v;
-    if (stepped != item_get_value(it))
+    if (stepped != item_get_value(it)) {
         item_apply(it, stepped);
+        return true;
+    }
+    return false;
 }
 
 /* ---- Public API ---- */
@@ -907,12 +1003,14 @@ void options_ui_open(void)
     drag_item_idx = -1;
     drag_map_sb = false;
     map_wheel_acc = 0.0f;
+    hover_x = hover_y = -1;
+    last_hover_id = 0;
     status_note[0] = 0;
     if (active_tab == TAB_MAPS)
         map_browser_ensure_loaded();
     dirty = true;
     SDL_ShowCursor();
-    video_redraw();
+    video_request_redraw();
 }
 
 void options_ui_close(void)
@@ -924,7 +1022,8 @@ void options_ui_close(void)
     drag_map_sb = false;
     map_wheel_acc = 0.0f;
     hover_x = hover_y = -1;
-    video_redraw();
+    last_hover_id = 0;
+    video_request_redraw();
 }
 
 void options_ui_toggle(void)
@@ -946,7 +1045,7 @@ void options_ui_tick(void)
         return;
     if (map_browser_generation() != map_seen_gen) {
         maps_sync_snapshot();
-        video_redraw();
+        video_request_redraw();
     }
 }
 
@@ -970,7 +1069,7 @@ bool options_ui_handle_text(const char *text)
         map_scroll = 0;
         maps_rebuild_filter();
         dirty = true;
-        video_redraw();
+        video_request_redraw();
     }
     return true;
 }
@@ -993,7 +1092,7 @@ bool options_ui_handle_wheel(float wy)
             if (next != map_scroll) {
                 map_scroll = next;
                 dirty = true;
-                video_redraw();
+                video_request_redraw();
             }
         }
     }
@@ -1012,7 +1111,7 @@ bool options_ui_handle_key(int scancode, uint16_t mod, bool down)
                 map_scroll = 0;
                 maps_rebuild_filter();
                 dirty = true;
-                video_redraw();
+                video_request_redraw();
                 return true;
             }
             options_ui_close();
@@ -1024,7 +1123,7 @@ bool options_ui_handle_key(int scancode, uint16_t mod, bool down)
                 map_scroll = 0;
                 maps_rebuild_filter();
                 dirty = true;
-                video_redraw();
+                video_request_redraw();
                 return true;
             }
             if (scancode == SDL_SCANCODE_UP || scancode == SDL_SCANCODE_PAGEUP) {
@@ -1032,7 +1131,7 @@ bool options_ui_handle_key(int scancode, uint16_t mod, bool down)
                 map_scroll -= step;
                 if (map_scroll < 0) map_scroll = 0;
                 dirty = true;
-                video_redraw();
+                video_request_redraw();
                 return true;
             }
             if (scancode == SDL_SCANCODE_DOWN || scancode == SDL_SCANCODE_PAGEDOWN) {
@@ -1041,7 +1140,7 @@ bool options_ui_handle_key(int scancode, uint16_t mod, bool down)
                 map_scroll += step;
                 if (map_scroll > max_s) map_scroll = max_s;
                 dirty = true;
-                video_redraw();
+                video_request_redraw();
                 return true;
             }
         }
@@ -1049,32 +1148,35 @@ bool options_ui_handle_key(int scancode, uint16_t mod, bool down)
             active_tab = (active_tab + 1) % TAB_COUNT;
             if (active_tab == TAB_MAPS)
                 map_browser_ensure_loaded();
+            last_hover_id = compute_hover_id(hover_x, hover_y);
             dirty = true;
-            video_redraw();
+            video_request_redraw();
             return true;
         }
         if (scancode == SDL_SCANCODE_LEFT && active_tab > 0 && !(active_tab == TAB_MAPS && map_search[0])) {
             active_tab--;
+            last_hover_id = compute_hover_id(hover_x, hover_y);
             dirty = true;
-            video_redraw();
+            video_request_redraw();
             return true;
         }
         if (scancode == SDL_SCANCODE_RIGHT && active_tab + 1 < TAB_COUNT) {
             active_tab++;
             if (active_tab == TAB_MAPS)
                 map_browser_ensure_loaded();
+            last_hover_id = compute_hover_id(hover_x, hover_y);
             dirty = true;
-            video_redraw();
+            video_request_redraw();
             return true;
         }
     }
     return true;
 }
 
-static void update_map_scroll_from_y(int py)
+static bool update_map_scroll_from_y(int py)
 {
     if (map_filtered_count <= MAP_VISIBLE_ROWS)
-        return;
+        return false;
     int max_s = map_filtered_count - MAP_VISIBLE_ROWS;
     float frac = (float)(py - MAP_LIST_Y) / (float)MAP_LIST_H;
     if (frac < 0.0f) frac = 0.0f;
@@ -1085,7 +1187,9 @@ static void update_map_scroll_from_y(int py)
     if (next != map_scroll) {
         map_scroll = next;
         dirty = true;
+        return true;
     }
+    return false;
 }
 
 bool options_ui_handle_mouse_move(int x, int y, int view_w, int view_h)
@@ -1099,12 +1203,19 @@ bool options_ui_handle_mouse_move(int x, int y, int view_w, int view_h)
     if (px != hover_x || py != hover_y) {
         hover_x = px;
         hover_y = py;
+        bool changed = false;
         if (drag_item_idx >= 0)
-            update_slider_from_x(drag_item_idx, px);
+            changed |= update_slider_from_x(drag_item_idx, px);
         if (drag_map_sb && active_tab == TAB_MAPS)
-            update_map_scroll_from_y(py);
-        dirty = true;
-        video_redraw();
+            changed |= update_map_scroll_from_y(py);
+        int hid = compute_hover_id(px, py);
+        if (hid != last_hover_id) {
+            last_hover_id = hid;
+            dirty = true;
+            changed = true;
+        }
+        if (changed)
+            video_request_redraw();
     }
     return true;
 }
@@ -1117,7 +1228,7 @@ static bool handle_maps_click(int px, int py)
         map_scroll = 0;
         maps_rebuild_filter();
         dirty = true;
-        video_redraw();
+        video_request_redraw();
         return true;
     }
 
@@ -1130,7 +1241,7 @@ static bool handle_maps_click(int px, int py)
             map_scroll = 0;
             maps_rebuild_filter();
             dirty = true;
-            video_redraw();
+            video_request_redraw();
             return true;
         }
         fx += fw + 5;
@@ -1142,7 +1253,7 @@ static bool handle_maps_click(int px, int py)
         map_browser_refresh();
         maps_sync_snapshot();
         dirty = true;
-        video_redraw();
+        video_request_redraw();
         return true;
     }
 
@@ -1152,7 +1263,7 @@ static bool handle_maps_click(int px, int py)
         map_browser_install_starter();
         maps_sync_snapshot();
         dirty = true;
-        video_redraw();
+        video_request_redraw();
         return true;
     }
 
@@ -1164,7 +1275,7 @@ static bool handle_maps_click(int px, int py)
         drag_map_sb = true;
         update_map_scroll_from_y(py);
         dirty = true;
-        video_redraw();
+        video_request_redraw();
         return true;
     }
 
@@ -1183,14 +1294,14 @@ static bool handle_maps_click(int px, int py)
             map_browser_remove(idx);
             maps_sync_snapshot();
             dirty = true;
-            video_redraw();
+            video_request_redraw();
             return true;
         }
         if (!it->installed && !it->downloading && pt_in(px, py, bx, by, bw, bh)) {
             map_browser_install(idx);
             maps_sync_snapshot();
             dirty = true;
-            video_redraw();
+            video_request_redraw();
             return true;
         }
     }
@@ -1208,7 +1319,7 @@ bool options_ui_handle_mouse_button(int button, bool down, int x, int y, int vie
             drag_item_idx = -1;
             drag_map_sb = false;
             dirty = true;
-            video_redraw();
+            video_request_redraw();
         }
         return true;
     }
@@ -1219,6 +1330,7 @@ bool options_ui_handle_mouse_button(int button, bool down, int x, int y, int vie
     int py = (y - ry) * PANEL_H / (rh > 0 ? rh : 1);
     hover_x = px;
     hover_y = py;
+    last_hover_id = compute_hover_id(px, py);
 
     if (px < 0 || py < 0 || px >= PANEL_W || py >= PANEL_H) {
         options_ui_close();
@@ -1231,7 +1343,7 @@ bool options_ui_handle_mouse_button(int button, bool down, int x, int y, int vie
     }
     if (pt_in(px, py, RESET_X, RESET_Y, RESET_W, RESET_H)) {
         reset_all_defaults();
-        video_redraw();
+        video_request_redraw();
         return true;
     }
     for (int t = 0; t < TAB_COUNT; t++) {
@@ -1241,8 +1353,9 @@ bool options_ui_handle_mouse_button(int button, bool down, int x, int y, int vie
                 active_tab = t;
                 if (active_tab == TAB_MAPS)
                     map_browser_ensure_loaded();
+                last_hover_id = compute_hover_id(hover_x, hover_y);
                 dirty = true;
-                video_redraw();
+                video_request_redraw();
             }
             return true;
         }
@@ -1271,7 +1384,7 @@ bool options_ui_handle_mouse_button(int button, bool down, int x, int y, int vie
                 item_apply(it, 1);
             else
                 item_apply(it, val ? 0 : 1);
-            video_redraw();
+            video_request_redraw();
             return true;
         }
         if (it->kind == ITEM_CHOICE) {
@@ -1283,11 +1396,11 @@ bool options_ui_handle_mouse_button(int button, bool down, int x, int y, int vie
             if (pt_in(px, py, lx, cy, aw, ch)) {
                 cur_i = (cur_i + it->nchoices - 1) % it->nchoices;
                 item_apply(it, it->choice_vals[cur_i]);
-                video_redraw();
+                video_request_redraw();
             } else if (pt_in(px, py, rx0, cy, aw, ch) || pt_in(px, py, vx, cy, vw, ch)) {
                 cur_i = (cur_i + 1) % it->nchoices;
                 item_apply(it, it->choice_vals[cur_i]);
-                video_redraw();
+                video_request_redraw();
             }
             return true;
         }
@@ -1297,16 +1410,17 @@ bool options_ui_handle_mouse_button(int button, bool down, int x, int y, int vie
                 int nv = val - it->step;
                 if (nv < it->min_v) nv = it->min_v;
                 item_apply(it, nv);
-                video_redraw();
+                video_request_redraw();
             } else if (pt_in(px, py, px0, cy, bw, ch)) {
                 int nv = val + it->step;
                 if (nv > it->max_v) nv = it->max_v;
                 item_apply(it, nv);
-                video_redraw();
+                video_request_redraw();
             } else if (pt_in(px, py, tx - 6, cy, tw + 12, ch)) {
                 drag_item_idx = idxs[r];
                 update_slider_from_x(drag_item_idx, px);
-                video_redraw();
+                dirty = true;
+                video_request_redraw();
             }
             return true;
         }
