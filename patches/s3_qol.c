@@ -79,9 +79,9 @@ static uint32_t last_autosave_tick;
 static bool quicksave_requested;
 
 /* S4 controls state */
-static uint64_t last_lclick_us;
-static int last_lclick_x, last_lclick_y;
-static bool dblclick_expand_req;
+static uint64_t last_map_click_us;
+static int32_t last_map_click_x, last_map_click_y;
+static uint16_t last_map_click_sid;
 static bool select_soldiers_req;
 static bool jump_home_req;
 static bool jump_event_req;
@@ -241,78 +241,121 @@ static void handle_pan_and_edge(uint32_t game_ui, uint32_t world)
 }
 
 /* S4-style controls helpers (executed safely on the guest simulation thread) */
+static void expand_same_type_selection(uint32_t game_ui, uint32_t world, uint32_t slot)
+{
+    if (!world || slot >= 10)
+        return;
+    uint32_t map_size = RD(world + 0x2d2d0);
+    uint32_t local_player = RD(world + 0x2d2d4);
+    if (map_size < 64 || map_size > 1024)
+        return;
+
+    uint16_t cnt = RW(0x7ad620u + slot * 2u);
+    if (cnt != 1)
+        return;
+    uint32_t arr_base = 0x7ad634u + slot * 200u;
+    uint16_t sid0 = RW(arr_base);
+    uint32_t max_s = RD(world + 0x12a5e5c);
+    if (sid0 < 1 || sid0 > max_s)
+        return;
+
+    uint32_t s0 = world + 0x12a5e60u + (uint32_t)sid0 * 64u;
+    uint8_t stype = RB(s0 + 1);
+    uint32_t cls = stype < 64 ? RD(0x658f64u + (uint32_t)stype * 4u) : 0;
+    if (RB(s0) != (uint8_t)local_player || cls == 0)
+        return;
+
+    uint32_t c0 = RW(s0 + 4);
+    uint32_t c1 = RW(s0 + 6);
+    uint32_t count = 1;
+    /* Scan spiral around clicked unit (~radius 43 tiles, covering full widescreen view) */
+    for (uint32_t i = 0; i < 6000 && count < 100; i++) {
+        int32_t tc0 = (int32_t)c0 + (int32_t)RD(world + 0x110a588u + i * 8u);
+        int32_t tc1 = (int32_t)c1 + (int32_t)RD(world + 0x110a58cu + i * 8u);
+        if (tc0 < 0 || tc1 < 0 || (uint32_t)tc0 >= map_size || (uint32_t)tc1 >= map_size)
+            continue;
+        uint32_t tidx = (uint32_t)tc0 * 768u + (uint32_t)tc1;
+        uint16_t sid = RW(world + tidx * 24u + 0x67444u);
+        if (!sid || sid == sid0 || sid > max_s)
+            continue;
+        uint32_t sp = world + 0x12a5e60u + (uint32_t)sid * 64u;
+        if (RB(sp) != (uint8_t)local_player)
+            continue;
+        uint8_t t = RB(sp + 1);
+        if (t >= 64 || RD(0x658f64u + (uint32_t)t * 4u) != cls)
+            continue;
+        bool dup = false;
+        for (uint32_t k = 0; k < count; k++) {
+            if (RW(arr_base + k * 2u) == sid) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+        WW(arr_base + count * 2u, sid);
+        call_thiscall_2(0x005428e0u, game_ui, sid, slot);
+        count++;
+    }
+    if (count > 1) {
+        WW(0x7ad620u + slot * 2u, (uint16_t)count);
+        WD(0x7ad5f8u + slot * 4u, 1);
+        WD(game_ui + 0x4c, 1);
+        WD(0x7dfd6c, 0);
+        WD(world + 0x2d284, 5);
+        WD(world + 0x2d298, 0);
+        WD(world + 0x2d27c, 1);
+        video_toast("Selected %u units", count);
+        DEBUG("s4_controls: double-click selected %u units of class %u (slot %u)", count, cls, slot);
+    }
+}
+
+/* Hook GameUI::UpdateSelectionPanel (f_00542990, called at 0x53415f right at the end of S3's
+ * WM_LBUTTONUP unit selection handler) so double-click expands synchronously before the
+ * selection panel updates and can never be overwritten by a late mouse-up event. */
+MOD_REPLACE(00542990)
+{
+    uint32_t game_ui = ECX;
+    uint32_t slot = ARG(0);
+    if (RD(ESP) == 0x00534164u && game_ui && slot < 10 && patch_on(P_S4_CONTROLS)) {
+        uint32_t world = RD(game_ui + 0x3a0);
+        int32_t dx = (int32_t)RD(0x7dfd38) - (int32_t)RD(0x7dfb9c);
+        int32_t dy = (int32_t)RD(0x7dfd3c) - (int32_t)RD(0x7dfb98);
+        bool small_click = abs(dx) < 8 && abs(dy) < 8;
+        uint16_t cnt = RW(0x7ad620u + slot * 2u);
+        uint16_t sid = (cnt == 1) ? RW(0x7ad634u + slot * 200u) : 0;
+        int32_t mx = (int32_t)RD(game_ui + 0x44);
+        int32_t my = (int32_t)RD(game_ui + 0x48);
+        uint64_t now = host_time_us();
+        if (small_click && sid != 0 &&
+            last_map_click_us != 0 && (now - last_map_click_us) <= 450000ULL &&
+            (sid == last_map_click_sid || (abs(mx - last_map_click_x) <= 14 && abs(my - last_map_click_y) <= 14))) {
+            expand_same_type_selection(game_ui, world, slot);
+            last_map_click_us = 0;
+            last_map_click_sid = 0;
+        } else if (small_click && sid != 0) {
+            last_map_click_us = now;
+            last_map_click_x = mx;
+            last_map_click_y = my;
+            last_map_click_sid = sid;
+        } else {
+            last_map_click_us = 0;
+            last_map_click_sid = 0;
+        }
+    }
+    MOD_ORIGINAL(00542990);
+}
+
 static void handle_s4_post_tick(uint32_t game_ui, uint32_t world)
 {
     if (!world || !patch_on(P_S4_CONTROLS)) {
-        dblclick_expand_req = select_soldiers_req = jump_home_req = jump_event_req = false;
+        select_soldiers_req = jump_home_req = jump_event_req = false;
         return;
     }
     uint32_t map_size = RD(world + 0x2d2d0);
     uint32_t local_player = RD(world + 0x2d2d4);
     if (map_size < 64 || map_size > 1024)
         return;
-
-    /* 1. Double-click on a unit: expand selection to all nearby friendly units of same class */
-    if (dblclick_expand_req) {
-        dblclick_expand_req = false;
-        uint32_t slot = RD(0x7dfd68);
-        if (slot < 10) {
-            uint16_t cnt = RW(0x7ad620u + slot * 2u);
-            if (cnt == 1) {
-                uint32_t arr_base = 0x7ad634u + slot * 200u;
-                uint16_t sid0 = RW(arr_base);
-                uint32_t max_s = RD(world + 0x12a5e5c);
-                if (sid0 >= 1 && sid0 <= max_s) {
-                    uint32_t s0 = world + 0x12a5e60u + (uint32_t)sid0 * 64u;
-                    uint8_t stype = RB(s0 + 1);
-                    uint32_t cls = stype < 64 ? RD(0x658f64u + (uint32_t)stype * 4u) : 0;
-                    if (RB(s0) == (uint8_t)local_player && cls > 0) {
-                        uint32_t c0 = RW(s0 + 4);
-                        uint32_t c1 = RW(s0 + 6);
-                        uint32_t count = 1;
-                        /* Scan spiral around clicked unit (~radius 32 tiles, matching S3 Shift-click!) */
-                        for (uint32_t i = 0; i < 3000 && count < 100; i++) {
-                            int32_t tc0 = (int32_t)c0 + (int32_t)RD(world + 0x110a588u + i * 8u);
-                            int32_t tc1 = (int32_t)c1 + (int32_t)RD(world + 0x110a58cu + i * 8u);
-                            if (tc0 < 0 || tc1 < 0 || (uint32_t)tc0 >= map_size || (uint32_t)tc1 >= map_size)
-                                continue;
-                            uint32_t tidx = (uint32_t)tc0 * 768u + (uint32_t)tc1;
-                            uint16_t sid = RW(world + tidx * 24u + 0x67444u);
-                            if (!sid || sid == sid0 || sid > max_s)
-                                continue;
-                            uint32_t sp = world + 0x12a5e60u + (uint32_t)sid * 64u;
-                            if (RB(sp) != (uint8_t)local_player)
-                                continue;
-                            uint8_t t = RB(sp + 1);
-                            if (t >= 64 || RD(0x658f64u + (uint32_t)t * 4u) != cls)
-                                continue;
-                            bool dup = false;
-                            for (uint32_t k = 0; k < count; k++) {
-                                if (RW(arr_base + k * 2u) == sid) {
-                                    dup = true;
-                                    break;
-                                }
-                            }
-                            if (dup)
-                                continue;
-                            WW(arr_base + count * 2u, sid);
-                            call_thiscall_2(0x005428e0u, game_ui, sid, slot);
-                            count++;
-                        }
-                        if (count > 1) {
-                            WW(0x7ad620u + slot * 2u, (uint16_t)count);
-                            WD(0x7ad5f8u + slot * 4u, 1);
-                            WD(game_ui + 0x4c, 1);
-                            WD(0x7dfd6c, 0);
-                            WD(world + 0x2d284, 5);
-                            WD(world + 0x2d298, 0);
-                            video_toast("Selected %u units", count);
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     /* 2. X: Select all visible friendly soldiers around camera center */
     if (select_soldiers_req) {
@@ -368,6 +411,8 @@ static void handle_s4_post_tick(uint32_t game_ui, uint32_t world)
             WD(0x7dfd6c, 0);
             WD(world + 0x2d284, 5);
             WD(world + 0x2d298, 0);
+            WD(world + 0x2d27c, 1);
+            call_thiscall_1(0x00542990u, game_ui, slot);
             video_toast("Selected %u soldier%s", count, count == 1 ? "" : "s");
         } else {
             video_toast("No soldiers in view");
@@ -509,24 +554,6 @@ static void handle_autosave(uint32_t game_ui, uint32_t world)
         video_toast("Save failed (Slot %d)", slot);
         rt_log("%s: f_0050ac40 returned %u for slot %d at tick %u",
                was_quick ? "quicksave" : "autosave", ok, slot, tick);
-    }
-}
-
-static void qol_click_hook(int button, bool down, int gx, int gy)
-{
-    if (!down || button != 0 || !can_pan_live || !patch_on(P_S4_CONTROLS))
-        return;
-    if (gx < S3_SIDEBAR_W)
-        return;
-    uint64_t now = host_time_us();
-    if (last_lclick_us && (now - last_lclick_us) <= 350000ULL &&
-        abs(gx - last_lclick_x) <= 10 && abs(gy - last_lclick_y) <= 10) {
-        dblclick_expand_req = true;
-        last_lclick_us = 0;
-    } else {
-        last_lclick_us = now;
-        last_lclick_x = gx;
-        last_lclick_y = gy;
     }
 }
 
@@ -686,7 +713,6 @@ static bool qol_key_hook(int scancode, uint16_t mod, bool down)
 static void s3_qol_init(void)
 {
     video_set_key_hook(qol_key_hook);
-    video_set_click_hook(qol_click_hook);
 }
 
 /* Capture game notifications (World::AddGameNotification) for Space event jump */
@@ -840,8 +866,20 @@ MOD_REPLACE(00524fa0)
     handle_pan_and_edge(game_ui, world);
     handle_speed(game_ui);
     handle_autosave(game_ui, world);
+
+    uint32_t prev_drag = RD(0x7dfd34);
     MOD_ORIGINAL(00524fa0);
-    handle_s4_post_tick(game_ui, RD(game_ui + 0x3a0));
+
+    uint32_t post_world = RD(game_ui + 0x3a0);
+    if (prev_drag != 0 && RD(0x7dfd34) == 0) {
+        uint32_t slot = RD(0x7dfd68);
+        uint16_t cnt = (slot < 10) ? RW(0x7ad620u + slot * 2u) : 0;
+        if (cnt == 0) {
+            last_map_click_us = 0;
+            last_map_click_sid = 0;
+        }
+    }
+    handle_s4_post_tick(game_ui, post_world);
 }
 
 MOD("s3_qol", s3_qol_init)
