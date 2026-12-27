@@ -1246,6 +1246,7 @@ void video_text_field(int x, int y, int w, int h)
 void video_pump(void)
 {
     end_test_run();
+    dplay_poll();
     winmm_poll();
     mci_media_tick();
     run_clicks();

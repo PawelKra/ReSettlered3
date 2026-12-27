@@ -54,6 +54,8 @@ int host_net_error(void);
 /* the interfaces that are up, loopback left out */
 int host_net_ifaces(HostIface *out, int max);
 bool host_net_hostname(char *out, size_t n);
+/* resolve an IPv4 dotted address or DNS hostname to network-byte-order IPv4 */
+bool host_net_resolve(const char *host, uint32_t *out_addr);
 /* Windows hands a socket bound to one address that address's broadcasts too; Linux and
  * macOS hand them only to a socket bound to the wildcard address */
 extern const bool host_bound_gets_broadcasts;

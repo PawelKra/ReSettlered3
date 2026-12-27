@@ -78,10 +78,16 @@ static void o_CoCreateInstance(void)
         RET_STD(5, S_OK);
         return;
     }
-    if (guid_is(clsid, CLSID_DirectPlay) || guid_is(clsid, CLSID_DirectPlayLobby)) {
-        DEBUG("CoCreateInstance(DirectPlay/Lobby): returning CLASS_E_CLASSNOTAVAILABLE");
-        WD(ppv, 0);
-        RET_STD(5, CLASS_E_CLASSNOTAVAILABLE);
+    if (guid_is(clsid, CLSID_DirectPlay)) {
+        uint32_t obj = dplay_create_dp4(iid);
+        WD(ppv, obj);
+        RET_STD(5, obj ? S_OK : E_NOINTERFACE);
+        return;
+    }
+    if (guid_is(clsid, CLSID_DirectPlayLobby)) {
+        uint32_t obj = dplay_create_lobby2(iid);
+        WD(ppv, obj);
+        RET_STD(5, obj ? S_OK : E_NOINTERFACE);
         return;
     }
     const uint8_t *g = MEM_PTR(clsid);

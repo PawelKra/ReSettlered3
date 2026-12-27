@@ -30,6 +30,7 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -435,6 +436,25 @@ bool host_net_hostname(char *out, size_t n)
     return true;
 }
 
+bool host_net_resolve(const char *host, uint32_t *out_addr)
+{
+    if (!host || !*host || !out_addr)
+        return false;
+    struct in_addr ia;
+    if (inet_pton(AF_INET, host, &ia) == 1) {
+        *out_addr = ia.s_addr;
+        return true;
+    }
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res)
+        return false;
+    *out_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr;
+    freeaddrinfo(res);
+    return true;
+}
+
 HostSock host_sock_open(bool stream)
 {
     int s = socket(AF_INET, stream ? SOCK_STREAM : SOCK_DGRAM, 0);
@@ -556,6 +576,10 @@ HostSock host_sock_accept(HostSock s, uint32_t *addr, uint16_t *port)
     }
     fcntl(c, F_SETFL, fcntl(c, F_GETFL) | O_NONBLOCK);
     fcntl(c, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
     *addr = a.sin_addr.s_addr;
     *port = a.sin_port;
     return c;

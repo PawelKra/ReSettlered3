@@ -917,6 +917,7 @@ typedef struct {
 
 static bool wait_ready(void *ctx)
 {
+    dplay_poll();
     WaitSet *w = ctx;
     uint32_t ready = 0;
     for (uint32_t i = 0; i < w->n; i++)

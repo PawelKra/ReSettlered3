@@ -225,7 +225,8 @@ MOD_REPLACE(00503760)
     uint32_t stype = ARG(3);
 
     MOD_ORIGINAL(00503760);
-    if (EAX != 0 || !world || !patch_on(P_UNBLOCK_WORKERS) || !is_unblockable_worker(stype))
+    if (EAX != 0 || !world || RD(0x7dfd2c) != 0 || dplay_in_session() ||
+        !patch_on(P_UNBLOCK_WORKERS) || !is_unblockable_worker(stype))
         return;
 
     uint32_t map_size = RD(world + 0x2d2d0);
@@ -262,7 +263,8 @@ MOD_REPLACE(004dacd0)
     uint32_t bid = ARG(0);
     uint32_t stype = ARG(1);
 
-    if (world && bid >= 1 && bid < MAX_BUILDINGS && patch_on(P_CONSTRUCTION_QOL) &&
+    if (world && bid >= 1 && bid < MAX_BUILDINGS && RD(0x7dfd2c) == 0 && !dplay_in_session() &&
+        patch_on(P_CONSTRUCTION_QOL) &&
         (stype == STYPE_DIGGER || stype == STYPE_BUILDER)) {
         if (world != active_world)
             reset_world_state(world);
@@ -344,7 +346,7 @@ MOD_REPLACE(004ddf30)
     uint32_t bid = ARG(0);
     uint32_t prio = ARG(2);
 
-    if (world && bid >= 1 && bid < MAX_BUILDINGS) {
+    if (world && bid >= 1 && bid < MAX_BUILDINGS && RD(0x7dfd2c) == 0 && !dplay_in_session()) {
         if (world != active_world)
             reset_world_state(world);
         sync_building_slot(world, bid);
@@ -387,7 +389,8 @@ MOD_REPLACE(004de0a0)
     uint32_t bid = ARG(1);
     uint32_t good = ARG(2);
 
-    if (!world || !bid || bid >= MAX_BUILDINGS || !patch_on(P_MARKET_PROD_ONLY)) {
+    if (!world || !bid || bid >= MAX_BUILDINGS || RD(0x7dfd2c) != 0 || dplay_in_session() ||
+        !patch_on(P_MARKET_PROD_ONLY)) {
         MOD_ORIGINAL(004de0a0);
         return;
     }
@@ -677,7 +680,7 @@ static void handle_building_hotkeys(uint32_t world)
 MOD_REPLACE(004e05e0)
 {
     uint32_t world = ECX;
-    if (world) {
+    if (world && RD(0x7dfd2c) == 0 && !dplay_in_session()) {
         handle_building_hotkeys(world);
         run_periodic_modernizations(world);
     }
@@ -686,7 +689,7 @@ MOD_REPLACE(004e05e0)
 
 bool s3_modern_handle_key(int scancode, uint16_t mod, bool down)
 {
-    if (!down)
+    if (!down || RD(0x7dfd2c) != 0 || dplay_in_session())
         return false;
     bool cmd = (mod & SDL_KMOD_GUI) != 0;
     bool ctrl = (mod & SDL_KMOD_CTRL) != 0;

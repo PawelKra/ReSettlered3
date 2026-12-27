@@ -228,6 +228,11 @@ extern const NativeExport oleaut32_exports[];
 extern const NativeExport rpcrt4_exports[];
 extern const NativeExport shell32_exports[];
 extern const NativeExport ws2_32_exports[];
+extern const NativeExport dplay_exports[];
+uint32_t dplay_create_dp4(uint32_t iid);
+uint32_t dplay_create_lobby2(uint32_t iid);
+void dplay_poll(void);
+bool dplay_in_session(void);
 bool shell_open_path(const char *path);
 /* a device-dependent bitmap from a DIB in guest memory (BITMAPINFOHEADER,
  * colors, bits), as LoadBitmapA makes of a resource */

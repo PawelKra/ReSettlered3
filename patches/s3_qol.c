@@ -421,7 +421,7 @@ static void handle_s4_post_tick(uint32_t game_ui, uint32_t world)
 
 static void handle_speed(uint32_t game_ui)
 {
-    if (!patch_on(P_FAST_FORWARD))
+    if (!patch_on(P_FAST_FORWARD) || RD(0x7dfd2c) != 0 || dplay_in_session())
         game_speed = 1;
     if (game_speed == applied_speed)
         return;
@@ -450,7 +450,7 @@ static void handle_autosave(uint32_t game_ui, uint32_t world)
             has_last_event = false;
             home_cycle_idx = 0;
         }
-        if (world != 0 && opt.user_dir) {
+        if (world != 0 && opt.user_dir && RD(0x7dfd2c) == 0 && !dplay_in_session()) {
             int slot = settings_get(SET_AUTOSAVE_SLOT, 8);
             if (slot < 1) slot = 1;
             if (slot > 8) slot = 8;
@@ -464,7 +464,7 @@ static void handle_autosave(uint32_t game_ui, uint32_t world)
         return;
     }
 
-    bool single_player = world != 0 && RB(0x7deb55) == 0 && RD(0x7dfd2c) == 0;
+    bool single_player = world != 0 && RB(0x7deb55) == 0 && RD(0x7dfd2c) == 0 && !dplay_in_session();
     if (!single_player) {
         quicksave_requested = false;
         return;
@@ -623,8 +623,9 @@ static bool qol_key_hook(int scancode, uint16_t mod, bool down)
         }
     }
 
-    /* In-game Fast-Forward hotkeys: ] faster, [ slower, \ reset to 1x */
-    if (in_map && can_pan_live && patch_on(P_FAST_FORWARD) && !cmd && !ctrl && !alt) {
+    /* In-game Fast-Forward hotkeys: ] faster, [ slower, \ reset to 1x (single-player only) */
+    if (in_map && can_pan_live && patch_on(P_FAST_FORWARD) && RD(0x7dfd2c) == 0 && !dplay_in_session() &&
+        !cmd && !ctrl && !alt) {
         if (scancode == SDL_SCANCODE_RIGHTBRACKET) {
             int next = clamp_speed(game_speed + 1);
             game_speed = next;
@@ -712,7 +713,9 @@ MOD_REPLACE(004fec10)
 MOD_REPLACE(0060d3a0)
 {
     if (!applying_speed && ARG(0) == BASE_TICK_MS) {
-        int init_spd = patch_on(P_FAST_FORWARD) ? clamp_speed(settings_get("game_speed", 1)) : 1;
+        int init_spd = (patch_on(P_FAST_FORWARD) && RD(0x7dfd2c) == 0 && !dplay_in_session())
+                           ? clamp_speed(settings_get("game_speed", 1))
+                           : 1;
         game_speed = applied_speed = init_spd;
         uint32_t period = BASE_TICK_MS / (uint32_t)init_spd;
         if (period < 10)

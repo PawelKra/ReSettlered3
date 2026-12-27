@@ -1,6 +1,6 @@
 # ReSettlered III
 
-A native macOS (Apple Silicon `arm64`) static recompilation of **The Settlers III: Ultimate Collection (GOG 1.60)**, translating `S3.EXE` statically from x86 to C and running it against a native Win32 / DirectDraw / DirectSound / DirectInput / SDL3 / OGG Vorbis / FFmpeg / FreeType runtime—no Wine, Rosetta, or virtual machine required.
+A native macOS (Apple Silicon `arm64`) static recompilation of **The Settlers III: Ultimate Collection (GOG 1.60)**, translating `S3.EXE` statically from x86 to C and running it against a native Win32 / DirectDraw / DirectSound / DirectInput / DirectPlay / SDL3 / OGG Vorbis / FFmpeg / FreeType runtime—no Wine, Rosetta, or virtual machine required.
 
 ![Widescreen Gameplay](docs/screenshots/gameplay-widescreen.png)
 
@@ -28,6 +28,7 @@ A native macOS (Apple Silicon `arm64`) static recompilation of **The Settlers II
   - **House gathering point**: Press `G` on any completed house to gather idle carriers nearby and keep them off your fields.
   - **Markets & landing places: production only**: Prevents markets and landing places from shuttling goods out of storages/markets (press `P` on a market/landing place to override per-building).
 - **Community map library installer (`make maps`)**: Built-in CLI helper ([tools/install_maps.py](tools/install_maps.py)) to browse, search, and install 740+ community `.map` files from [`settlers-united/s3-maps`](https://github.com/settlers-united/s3-maps).
+- **Native DirectPlay 4A Multiplayer (LAN & Direct-IP Internet)**: Full native `IDirectPlay4A` / `IDirectPlayLobby2A` implementation over a single NAT-friendly TCP/UDP port (`47624`, configurable via `mp_port`), supporting automatic LAN game discovery and Direct-IP / hostname Internet play (via port forwarding, Tailscale, or ZeroTier). Single-player simulation tweaks automatically pause during multiplayer matches to prevent desyncs while keeping widescreen, map zoom, and modern camera controls active.
 
 ---
 
@@ -109,6 +110,22 @@ Installed maps appear under **Single Player → Scenario → User Maps**.
 
 ---
 
+## Multiplayer (LAN & Direct-IP Internet)
+
+ReSettlered III implements DirectPlay 6 (`IDirectPlay4A` / `IDirectPlayLobby2A`) natively over standard TCP + UDP sockets on a single port (`47624` by default, configurable with `mp_port`):
+
+### Playing on a Local Network (LAN)
+1. **Host**: Open **Multi-player Game: LAN**, select **Internet TCP/IP Connection For DirectPlay**, leave **Host IP Address** blank, click **New Game**, choose your map & settings, and enter the lobby.
+2. **Clients**: Open **Multi-player Game: LAN**, select **Internet TCP/IP Connection For DirectPlay**, click **Search for games**, select the host's game under **Open Games**, and click **Join Game**.
+3. Once everyone clicks their **Ready** toggle (green button to the right of the chat line), the host clicks **OK** to launch the synchronized match.
+
+### Playing over the Internet (Direct-IP)
+- **Using Tailscale / ZeroTier / WireGuard** *(easiest, no port forwarding)*: Share the host's VPN IPv4 address (e.g., `100.x.y.z`), enter it into **Host IP Address** on the **Multi-player Game: LAN** screen (after selecting **Internet TCP/IP Connection For DirectPlay**), click **Search for games**, and join.
+- **Using Direct Port Forwarding**: Forward **TCP port `47624`** (or your custom `mp_port`) on the host's router. Clients enter the host's public IPv4 or DNS hostname (optionally with `:port`, e.g., `myhost.example.com:47624`) into **Host IP Address** and click **Search for games** (discovery falls back automatically to TCP so only a single TCP port is required).
+- **Desync Safety**: Simulation-altering single-player helpers (`Options → Modern`, fast-forward, and autosave) pause automatically during active multiplayer sessions so players with different `settings.ini` preferences stay 100% in sync, while pure client-side features (widescreen, map zoom, trackpad/WASD panning, S4 camera/selection hotkeys, and audio controls) remain enabled.
+
+---
+
 ## Controls & Shortcuts
 
 - **Options Menu**: Click **Options** on the Main Menu or press `Cmd+,` anytime (including in-game)
@@ -184,18 +201,20 @@ All options below can be configured from the in-game **Options** menu (`Cmd+,`),
 | `mine_priority` | `1` | Boost food priority for starving & user-prioritized mines (`P`) |
 | `house_gather` | `1` | Enable house idle-settler gathering point (`G` on selected house) |
 | `market_prod_only` | `1` | Markets & landing places pull from production buildings only (`P` overrides) |
+| `mp_port` | `47624` | TCP/UDP port used for hosting & Direct-IP multiplayer (`1024`–`65535`) |
 
 ### Diagnostic CLI Flags
 
 - `--fps`: log frame rate every 5 seconds.
+- `--lan-test N`: bind instance `N` (`1`–`9`) to `127.0.0.1:(47620 + N)` for local multi-instance LAN testing on one Mac.
 - `--headless --screenshot out.bmp --exit-after 5000`: headless smoke test.
 - `--wav out.wav`: record audio output to a WAV file.
 - `-v` / `-v -v`: verbose / trace logging.
 
 ## What Works & Known Limitations
 
-- **Working**: Full Indeo 5 AVI intro & campaign cutscenes, mission briefing voiceovers, Main Menu & built-in Options UI, Tutorial, Base/Mission CD/Amazon Campaigns, Single Player Scenarios & Custom Maps, widescreen `W×768` + `640×480` / `800×600`, trackpad & RMB-drag panning, smooth `1×`–`4×` fast-forward, periodic autosave & quicksave, DirectSound SFX, OGG Vorbis soundtrack, and persistent saves/campaign progress.
-- **Limitations**: DirectPlay multiplayer (LAN / Internet) is not implemented (`CLASS_E_CLASSNOTAVAILABLE`).
+- **Working**: Full Indeo 5 AVI intro & campaign cutscenes, mission briefing voiceovers, Main Menu & built-in Options UI, Tutorial, Base/Mission CD/Amazon Campaigns, Single Player Scenarios & Custom Maps, **LAN & Direct-IP Internet Multiplayer** (DirectPlay 4A / TCP+UDP), widescreen `W×768` + `640×480` / `800×600`, smooth map zoom, trackpad / WASD / RMB-drag panning, smooth `1×`–`4×` fast-forward, periodic autosave & quicksave, DirectSound SFX, OGG Vorbis soundtrack, and persistent saves/campaign progress.
+- **Limitations**: The original Blue Byte Game Channel Internet lobby server (`bluebyte.de:3344`, accessed via *Multi-player Game: Internet*) was shut down years ago; use **Multi-player Game: LAN → Internet TCP/IP Connection For DirectPlay** with **Host IP Address** for Internet play instead.
 
 ## License & Credits
 

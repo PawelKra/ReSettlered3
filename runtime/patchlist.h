@@ -100,6 +100,8 @@ enum { DISPLAY_FULLSCREEN, DISPLAY_BORDERLESS, DISPLAY_WINDOW };
 /* Default max diggers/builders per construction site (0 = unlimited, 1..8) */
 #define SET_MAX_DIGGERS "max_diggers"
 #define SET_MAX_BUILDERS "max_builders"
+/* DirectPlay LAN/Internet TCP+UDP port (1024..65535, default 47624) */
+#define SET_MP_PORT "mp_port"
 
 /* Graphics driver option (retained for compatibility with gpu.c) */
 #define SET_GPU_DRIVER "gpu_driver"
