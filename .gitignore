@@ -9,7 +9,10 @@ orig*/
 *.exe
 *.dll
 *.bin
+*.dmg
 *.bmp
 *.wav
 *.log
 .DS_Store
+__pycache__/
+*.pyc

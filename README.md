@@ -4,7 +4,16 @@ A native macOS (Apple Silicon `arm64`) static recompilation of **The Settlers II
 
 ![Widescreen Gameplay](docs/screenshots/gameplay-widescreen.png)
 
-> **Note:** No copyrighted game files or assets are included in this repository. You must supply your own legal copy of *The Settlers III: Ultimate Collection* (GOG 1.60).
+> **Note:** No copyrighted game files or assets are included in this repository or in the downloadable installer. You must supply your own legal copy of *The Settlers III: Ultimate Collection* (GOG 1.60).
+
+## Quick Install (macOS Apple Silicon)
+
+[![Download macOS Installer](https://img.shields.io/badge/Download-macOS%20Installer%20(.dmg)-0a84ff?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/szabadkai/ReSettlered3/releases/latest)
+
+1. Download **`ReSettlered-III-Installer.dmg`** from the [**Latest Release**](https://github.com/szabadkai/ReSettlered3/releases/latest) page.
+2. Open the `.dmg` and launch **`Install ReSettlered III`** *(if macOS Gatekeeper warns about an unsigned open-source app, right-click → **Open** → **Open**)*.
+3. Drop your **GOG offline backup installer** (`setup_the_settlers_3_-_ultimate_collection_1.60_*.exe` with its matching `*-1.bin` in the same folder) — or an already-extracted Settlers III folder — onto the installer window and click **Install ReSettlered III**.
+4. The wizard extracts your files, compiles `S3.EXE` locally into native Apple Silicon code, generates the full-bleed macOS squircle icon, and installs a self-contained **`ReSettlered III.app`** into `/Applications` — **no Homebrew required** (if Apple's Command Line Tools are not installed yet, the installer offers a one-click button to install them).
 
 ## Screenshots
 
@@ -36,7 +45,9 @@ A native macOS (Apple Silicon `arm64`) static recompilation of **The Settlers II
 
 ---
 
-## Installation (macOS Apple Silicon)
+## Building from Source (macOS Apple Silicon)
+
+Prefer to build everything manually from source (or build your own distributable `.dmg` installer)? Follow the steps below:
 
 ### 1. Prerequisites
 
@@ -69,12 +80,18 @@ cp game_data/app/*.DAT game_data/
 
 Verify that `game_data/S3.EXE` is present (GOG 1.60 SHA-256: `00a925cfdcfc3349b5d0f3b8a4c312f01b813e363b4464f6f3d6de17804d950b`).
 
-### 4. Build the Native macOS App
+### 4. Build the Native macOS App (or Distributable GUI Installer DMG)
 
 The first build runs the static x86-to-C recompiler on `game_data/S3.EXE`, compiles the generated C code and native runtime, and packages `build/ReSettlered III.app`:
 
 ```sh
 make app
+```
+
+To build the distributable clickable macOS GUI installer (`build/Install ReSettlered III.app`) and compressed disk image (`build/ReSettlered-III-Installer.dmg`) — which requires **no** `game_data/` or copyrighted files:
+
+```sh
+make dmg
 ```
 
 Launch the app:
@@ -220,7 +237,7 @@ All options below can be configured from the in-game **Options** menu (`Cmd+,`),
 - **`recomp/` & `config/`**: Static x86-to-C translator (using Capstone) that lifts `S3.EXE` into generated C modules (`gen/`).
 - **`runtime/` & `runtime/win32/`**: Native macOS `arm64` runtime implementing Win32, cooperative guest threads, DirectDraw 7 (via SDL3), DirectSound / OGG Vorbis / FFmpeg AVI playback, DirectInput, FreeType GDI font rasterization, the 5-tab `Options` overlay (`options_ui.c`), and native DirectPlay 4A / DirectPlayLobby 2A LAN & Direct-IP multiplayer (`win32/dplay.c`).
 - **`patches/`**: Optional gameplay, display, and macOS QoL patches (`widescreen.c`, `s3_qol.c`, `s3_modern.c`, `crt_fast.c`), all toggleable via `Options` (`Cmd+,`) or `settings.ini`.
-- **`tools/`**: macOS `.app` packager with icon extractor (`make_app.py`) and optional community map library installer (`install_maps.py`).
+- **`installer/` & `tools/`**: Native SwiftUI macOS GUI setup wizard (`InstallerApp.swift`, `MakeInstallerIcon.swift`), self-contained dylib relocator & `.dmg` packager (`make_installer.py`, `bundle_dylibs.py`, `build_game.py`), `.app` packager with squircle icon extractor (`make_app.py`), and community map library installer (`install_maps.py`).
 
 ## What Works & Known Limitations
 

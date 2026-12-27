@@ -21,8 +21,8 @@ endif
 OPT ?= -O2
 GEN_OPT ?= -O1
 CFLAGS ?= -g
-GEN_CFLAGS := $(SYSROOT) -std=gnu11 -fno-strict-aliasing -fwrapv -MMD -MP
-CFLAGS += $(SYSROOT) -std=gnu11 -fno-strict-aliasing -fwrapv -MMD -MP
+GEN_CFLAGS := $(SYSROOT) -mmacosx-version-min=14.0 -std=gnu11 -fno-strict-aliasing -fwrapv -MMD -MP
+CFLAGS += $(SYSROOT) -mmacosx-version-min=14.0 -std=gnu11 -fno-strict-aliasing -fwrapv -MMD -MP
 WARN := -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 GEN_WARN := -w
 
@@ -73,7 +73,7 @@ REV := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 BUILD_TIME := $(shell date +%s)
 VERSION_H := $(BUILD)/version.h
 
-.PHONY: all recomp run app maps clean clean-gen FORCE
+.PHONY: all recomp run app installer dmg maps clean clean-gen FORCE
 all: $(RECOMP)
 	@$(MAKE) --no-print-directory $(GEN_STAMP)
 	@$(MAKE) --no-print-directory $(BIN)
@@ -116,7 +116,7 @@ $(BUILD)/fonts.c: $(BIN2C) $(FONTS)
 	mv $@.tmp $@
 
 $(FONT_OBJ): $(BUILD)/fonts.c
-	$(CC) $(OPT) $(SYSROOT) -c -o $@ $<
+	$(CC) $(OPT) $(SYSROOT) -mmacosx-version-min=14.0 -c -o $@ $<
 
 $(BIN): $(RT_OBJS) $(GEN_OBJS) $(FONT_OBJ) $(BUILD)/rc/recomp/util.o $(BUILD)/rc/recomp/json.o
 	@mkdir -p $(dir $@)
@@ -134,8 +134,37 @@ $(BUILD)/gen/%.o: $(GEN)/%.c
 run: all
 	$(BIN) -g $(GAME)
 
+RT_ARCHIVE := $(BUILD)/libresettlered3_rt.a
+LIB_PROBE := $(BUILD)/libprobe
+INSTALLER_APP := $(BUILD)/Install ReSettlered III.app
+INSTALLER_DMG := $(BUILD)/ReSettlered-III-Installer.dmg
+
+$(RT_ARCHIVE): $(RT_OBJS) $(FONT_OBJ) $(BUILD)/rc/recomp/util.o $(BUILD)/rc/recomp/json.o
+	@mkdir -p $(dir $@)
+	rm -f $@
+	ar rcs $@ $^
+
+$(LIB_PROBE):
+	@mkdir -p $(dir $@)
+	printf 'int main(void){return 0;}\n' | $(CC) $(SYSROOT) -x c - -o $@ $(LIBS)
+
 app: all
 	python3 tools/make_app.py $(BIN) $(GAME) "$(BUILD)/ReSettlered III.app"
+
+installer: $(RECOMP) $(RT_ARCHIVE) $(LIB_PROBE)
+	python3 tools/make_installer.py \
+		--recomp $(RECOMP) \
+		--rt-archive $(RT_ARCHIVE) \
+		--lib-probe $(LIB_PROBE) \
+		--out-app "$(INSTALLER_APP)"
+
+dmg: $(RECOMP) $(RT_ARCHIVE) $(LIB_PROBE)
+	python3 tools/make_installer.py \
+		--recomp $(RECOMP) \
+		--rt-archive $(RT_ARCHIVE) \
+		--lib-probe $(LIB_PROBE) \
+		--out-app "$(INSTALLER_APP)" \
+		--dmg "$(INSTALLER_DMG)"
 
 maps:
 	python3 tools/install_maps.py --dest $(GAME)/Map/User
