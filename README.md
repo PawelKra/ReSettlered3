@@ -12,6 +12,10 @@ A native macOS (Apple Silicon `arm64`) static recompilation of **The Settlers II
 | :---: | :---: |
 | ![Main Menu](docs/screenshots/main-menu.png) | ![Options Menu](docs/screenshots/options-menu.png) |
 
+| DirectPlay LAN & Direct-IP Game Browser | Live 2-Player Multiplayer Lobby |
+| :---: | :---: |
+| ![LAN & Direct-IP Browser](docs/screenshots/multiplayer-lan.png) | ![Multiplayer Lobby](docs/screenshots/multiplayer-lobby.png) |
+
 ## Features
 
 - **Native Apple Silicon (`arm64`) binary & macOS `.app` bundle** with a full-bleed macOS squircle icon extracted from your game files (`make app`).
@@ -210,6 +214,13 @@ All options below can be configured from the in-game **Options** menu (`Cmd+,`),
 - `--headless --screenshot out.bmp --exit-after 5000`: headless smoke test.
 - `--wav out.wav`: record audio output to a WAV file.
 - `-v` / `-v -v`: verbose / trace logging.
+
+## Architecture Overview
+
+- **`recomp/` & `config/`**: Static x86-to-C translator (using Capstone) that lifts `S3.EXE` into generated C modules (`gen/`).
+- **`runtime/` & `runtime/win32/`**: Native macOS `arm64` runtime implementing Win32, cooperative guest threads, DirectDraw 7 (via SDL3), DirectSound / OGG Vorbis / FFmpeg AVI playback, DirectInput, FreeType GDI font rasterization, the 5-tab `Options` overlay (`options_ui.c`), and native DirectPlay 4A / DirectPlayLobby 2A LAN & Direct-IP multiplayer (`win32/dplay.c`).
+- **`patches/`**: Optional gameplay, display, and macOS QoL patches (`widescreen.c`, `s3_qol.c`, `s3_modern.c`, `crt_fast.c`), all toggleable via `Options` (`Cmd+,`) or `settings.ini`.
+- **`tools/`**: macOS `.app` packager with icon extractor (`make_app.py`) and optional community map library installer (`install_maps.py`).
 
 ## What Works & Known Limitations
 

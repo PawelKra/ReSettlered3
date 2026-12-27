@@ -9,6 +9,11 @@ The x86-to-C static recompiler (`recomp/`), PE loader (`common/`), and Win32/Dir
 (`runtime/`) are adapted from **ReSettlered IV** (`https://github.com/fthomys/ReSettlered4`),
 licensed under **GPL-3.0-or-later**.
 
+## Community Maps
+
+The optional map installer (`tools/install_maps.py` / `make maps`) downloads community-created
+*Settlers III* maps on demand from **Settlers United** (`https://github.com/settlers-united/s3-maps`).
+
 ## Third-party code
 
 | Directory | Description | License |
