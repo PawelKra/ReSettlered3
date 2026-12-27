@@ -15,11 +15,19 @@ A native macOS (Apple Silicon `arm64`) static recompilation of **The Settlers II
 ## Features
 
 - **Native Apple Silicon (`arm64`) binary & macOS `.app` bundle** with a full-bleed macOS squircle icon extracted from your game files (`make app`).
-- **Widescreen gameplay**: Expands the `1024×768` game mode horizontally to match your display aspect ratio (e.g., `1184×768` on MacBook displays, `1368×768` on 16:9, up to `1920×768`) while keeping the `216×768` sidebar pixel-perfect and menus/cutscenes at their native aspect ratios.
+- **Widescreen gameplay & smooth Map Zoom**: Expands the `1024×768` game mode horizontally to match your display aspect ratio (e.g., `1184×768` on MacBook displays, `1368×768` on 16:9, up to `1920×768`) while keeping the `216×768` sidebar pixel-perfect, plus smooth `100%`–`250%` map zoom (trackpad pinch, `Cmd+Wheel`, or `=` / `-` / `Cmd+0`) with fixed sidebar and exact mouse coordinate mapping.
 - **Crisp typography**: FreeType bytecode-hinted anti-aliased rendering for menus and dialogs, plus monochrome-hinted 1-bpp rendering for in-game HUD and tutorial text.
-- **Built-in Options Menu**: Accessible from the **Options** button on the Main Menu or anytime (including in-game) via `Cmd+,`. Changes apply live and persist automatically to `settings.ini`.
+- **Built-in 5-tab Options Menu**: Accessible from the **Options** button on the Main Menu or anytime (including in-game) via `Cmd+,` (`Display`, `Audio`, `Controls`, `Gameplay`, `Modern`). Changes apply live and persist automatically to `settings.ini`.
 - **Full video & audio support**: Indeo 5 AVI intro and campaign cutscenes (via FFmpeg), mission briefing voiceovers, DirectSound SFX with master volume control, and full OGG Vorbis CD soundtrack (`MUSIC/Track02.ogg`–`Track14.ogg`).
-- **Modern macOS ergonomics**: Two-finger trackpad 2D map panning, RMB/middle-click camera drag, optional screen-edge scrolling, `Cmd+F` borderless fullscreen, mute when unfocused, smooth `1×`–`4×` fast-forward, and periodic single-player autosave + `Cmd+S` quicksave.
+- **Modern controls & macOS ergonomics**: Two-finger trackpad 2D map panning, optional **WASD** camera panning (auto-disabled while typing), **Settlers IV–style unit controls** (double-click selects all visible units of the same type, `X` selects visible soldiers, `H` cycles towers/HQ, `Space` jumps to last alert), RMB/middle-click camera drag, optional screen-edge scrolling, `Cmd+F` borderless fullscreen, mute when unfocused, smooth `1×`–`4×` fast-forward, and periodic single-player autosave + `Cmd+S` quicksave.
+- **Settlers United–inspired gameplay bugfixes & economy QoL** (all individually toggleable in **Options → Modern**, 100% save-compatible):
+  - **Unblock farm & tree workers**: Nudges idle carriers off tiles needed by farmers, foresters, vintners, beekeepers, rice farmers, woodcutters, and waterworkers.
+  - **Smart work centers**: Automatically re-centers depleted woodcutters, foresters, and waterworks toward the closest valid trees, clearings, or rivers.
+  - **Construction site helpers**: Global + per-site digger/builder limits (`Shift+1..8` / `Shift+0`) and high-priority site toggle (`P`) boosting both worker assignment and material delivery.
+  - **Mine food priority**: Boosts starving mines and lets you press `P` on a selected mine for top food delivery priority.
+  - **House gathering point**: Press `G` on any completed house to gather idle carriers nearby and keep them off your fields.
+  - **Markets & landing places: production only**: Prevents markets and landing places from shuttling goods out of storages/markets (press `P` on a market/landing place to override per-building).
+- **Community map library installer (`make maps`)**: Built-in CLI helper ([tools/install_maps.py](tools/install_maps.py)) to browse, search, and install 740+ community `.map` files from [`settlers-united/s3-maps`](https://github.com/settlers-united/s3-maps).
 
 ---
 
@@ -80,16 +88,46 @@ User data (saved games, `settings.ini`, and `resettlered3.log`) is stored in:
 ```
 (Override with `--user-dir DIR`.)
 
+### 5. Optional: Install Community Maps (`settlers-united/s3-maps`)
+
+Download a curated starter pack of 12 balanced community skirmish maps directly into `game_data/Map/User/`:
+
+```sh
+make maps
+```
+
+Or use `tools/install_maps.py` directly to browse, filter, or install maps into your user folder (so `ReSettlered III.app` picks them up immediately without rebuilding):
+
+```sh
+python3 tools/install_maps.py --list                # Browse all 740+ community maps
+python3 tools/install_maps.py --players 2 --user    # Install 2-player maps into user folder
+python3 tools/install_maps.py --search river --user # Search and install by name
+python3 tools/install_maps.py --all --user          # Install the entire map library
+```
+
+Installed maps appear under **Single Player → Scenario → User Maps**.
+
 ---
 
 ## Controls & Shortcuts
 
 - **Options Menu**: Click **Options** on the Main Menu or press `Cmd+,` anytime (including in-game)
-- **Map Panning**:
+- **Map Panning & Zoom**:
   - Two-finger trackpad swipe (smooth 2D scrolling matching macOS Natural Scrolling)
-  - Right-mouse drag or middle-mouse drag
-  - Arrow keys
-  - Optional screen-edge scrolling (toggle in **Options → Controls**)
+  - `W` / `A` / `S` / `D` keys (automatically disabled while typing in chat or dialogs)
+  - Right-mouse drag, middle-mouse drag, arrow keys, or optional screen-edge scrolling
+  - **Map Zoom (`100%`–`250%`, sidebar stays fixed)**: Trackpad pinch-to-zoom, `Cmd+Scroll` / `Ctrl+Scroll`, `=` / `-` (or Numpad `+` / `-`), and `Cmd+0` (or Numpad `0`) to reset to `100%`
+- **Settlers IV–Style Unit & Camera Controls** (`s4_controls=1`):
+  - **Double-click** a unit: select all nearby visible units of the same type
+  - `X`: select all visible friendly soldiers on screen
+  - `H`: jump camera to HQ / cycle military towers
+  - `Space`: jump camera to the latest game event / alert
+- **Economy & Building Micromanagement Hotkeys** (select a building first):
+  - `P` on a **Construction Site**: toggle High Priority (workers + planks/stones first)
+  - `Shift+1`..`Shift+8` on a **Construction Site**: cap diggers/builders on that site (`Shift+0` resets to default)
+  - `P` on a **Mine**: toggle High Food Priority
+  - `G` on a **House**: toggle Idle-Settler Gathering Point for that EcoSector
+  - `P` on a **Market / Landing Place**: toggle `Production Only` vs. `All (incl. Storage)` sourcing
 - **Window & macOS Shortcuts**:
   - `Cmd+F` or `Alt+Enter`: toggle borderless fullscreen
   - `Cmd+M`: minimize window
@@ -117,6 +155,7 @@ All options below can be configured from the in-game **Options** menu (`Cmd+,`),
 | --- | --- | --- |
 | `display_mode` | `2` | `0` = Fullscreen, `1` = Borderless, `2` = Windowed |
 | `widescreen` | `1` | Expand Mode 3 (`1024×768`) horizontally to match display aspect ratio |
+| `map_zoom` | `1` | Enable smooth `100%`–`250%` map zoom with fixed `216px` sidebar |
 | `display_width` | `0` | Custom widescreen width (`1024`–`1920`, `0` = auto from display) |
 | `display_height` | `0` | Custom height (`768` recommended, `0` = `768`) |
 | `sharp_scaling` | `1` | Crisp pixel-art upscaling on Retina displays |
@@ -127,14 +166,24 @@ All options below can be configured from the in-game **Options** menu (`Cmd+,`),
 | `cutscene_volume` | `100` | Cutscene & mission briefing voiceover volume (`0`–`100`) |
 | `mute_unfocused` | `1` | Mute audio while the window is in the background |
 | `two_finger_pan` | `1` | Enable two-finger trackpad map panning |
-| `pan_speed` | `100` | Two-finger pan sensitivity in percent (`25`–`300`) |
+| `pan_speed` | `100` | Touchpad & WASD pan sensitivity in percent (`25`–`300`) |
+| `wasd_pan` | `1` | Enable `W`/`A`/`S`/`D` camera panning (auto-disabled while typing) |
+| `s4_controls` | `1` | Enable Settlers IV–style double-click select, `X` soldiers, `H` home, `Space` event |
 | `middle_scroll` | `1` | Middle mouse button acts like right-drag for panning |
 | `edge_scroll` | `0` | Enable screen-edge mouse scrolling (works alongside RMB drag) |
 | `autosave` | `1` | Enable periodic single-player autosaving |
 | `autosave_minutes` | `5` | Game minutes between autosaves (`1`–`60`) |
 | `autosave_slot` | `8` | Save slot (`1`–`8`) used for autosave & `Cmd+S` quicksave |
 | `fast_forward` | `1` | Enable `1×`–`4×` smooth speed hotkeys (`[` / `]` / `\`) |
+| `max_diggers` | `0` | Default max diggers per construction site (`0` = unlimited, `1`–`8`) |
+| `max_builders` | `0` | Default max builders per construction site (`0` = unlimited, `1`–`8`) |
 | `skip_intro` | `0` | Skip startup AVI cutscenes straight to the Main Menu |
+| `unblock_workers` | `1` | Nudge idle carriers off tiles needed by farmers, foresters, vintners & rice farmers |
+| `smart_work_area` | `1` | Auto-recenter depleted woodcutters, foresters & waterworks |
+| `construction_qol` | `1` | Enable construction site digger/builder limits & priority (`P` / `Shift+1..8`) |
+| `mine_priority` | `1` | Boost food priority for starving & user-prioritized mines (`P`) |
+| `house_gather` | `1` | Enable house idle-settler gathering point (`G` on selected house) |
+| `market_prod_only` | `1` | Markets & landing places pull from production buildings only (`P` overrides) |
 
 ### Diagnostic CLI Flags
 

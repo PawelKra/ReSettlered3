@@ -403,14 +403,24 @@ void video_add_pan(unsigned ms, float dx, float dy);
 void video_add_typing(unsigned ms, const char *text);
 /* two-finger touchpad pan accumulator consumed by patches/s3_qol.c */
 bool video_take_pan(float *dx, float *dy);
+/* pinch-to-zoom / Cmd+wheel zoom delta accumulator consumed by patches/s3_qol.c */
+bool video_take_pinch_zoom(float *delta);
+/* smooth map zoom (1.0..2.5) with fixed 216px sidebar & inverse mouse mapping */
+void video_set_map_zoom(float zoom);
+float video_get_map_zoom(void);
+void video_set_in_game_map(bool active);
 /* temporary top-right HUD status banner */
 void video_toast(const char *fmt, ...) RT_PRINTF(1, 2);
 /* toggle borderless fullscreen cleanly */
 void video_toggle_fullscreen(void);
 /* optional key hook (returns true if consumed) */
 void video_set_key_hook(bool (*hook)(int scancode, uint16_t mod, bool down));
+/* optional map click notification hook (guest display pixels) */
+void video_set_click_hook(void (*hook)(int button, bool down, int gx, int gy));
 /* optional window title suffix (e.g. "[2x]") */
 void video_set_title_suffix(const char *suffix);
+/* S3 modernization building hotkeys (patches/s3_modern.c) */
+bool s3_modern_handle_key(int scancode, uint16_t mod, bool down);
 
 /* win32/kernel32.c */
 extern const NativeExport kernel32_exports[];

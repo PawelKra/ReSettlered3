@@ -6,7 +6,10 @@
 
 typedef enum {
     P_WIDESCREEN,
+    P_MAP_ZOOM,
     P_TWO_FINGER_PAN,
+    P_WASD_PAN,
+    P_S4_CONTROLS,
     P_EDGE_SCROLL,
     P_MIDDLE_SCROLL,
     P_SKIP_INTRO,
@@ -14,6 +17,12 @@ typedef enum {
     P_FAST_FORWARD,
     P_AUTOSAVE,
     P_SHARP_SCALING,
+    P_UNBLOCK_WORKERS,
+    P_SMART_WORK_AREA,
+    P_CONSTRUCTION_QOL,
+    P_MINE_PRIORITY,
+    P_HOUSE_GATHER,
+    P_MARKET_PROD_ONLY,
     P_COUNT
 } PatchId;
 
@@ -33,8 +42,14 @@ static const PatchDef patch_defs[P_COUNT] = {
     /* expand the 1024x768 game mode horizontally to match the display aspect ratio
      * while keeping the 216x768 sidebar pixel-perfect (patches/widescreen.c) */
     [P_WIDESCREEN] = {"widescreen", 1, PATCH_COMFORT, true},
+    /* smooth map zoom (pinch, Cmd+wheel, +/-/0) with fixed crisp sidebar (runtime/video.c, patches/s3_qol.c) */
+    [P_MAP_ZOOM] = {"map_zoom", 1, PATCH_COMFORT},
     /* two-finger touchpad swipe pans the map directly (runtime/video.c, patches/s3_qol.c) */
     [P_TWO_FINGER_PAN] = {"two_finger_pan", 1, PATCH_COMFORT},
+    /* smooth WASD camera panning, auto-disabled while typing (patches/s3_qol.c) */
+    [P_WASD_PAN] = {"wasd_pan", 1, PATCH_COMFORT},
+    /* Settlers IV-style controls: double-click select same type, X select soldiers, H home, Space event (patches/s3_qol.c) */
+    [P_S4_CONTROLS] = {"s4_controls", 1, PATCH_COMFORT},
     /* mouse at the screen border pans the map; off by default so windowed mode stays tame
      * (patches/s3_qol.c) */
     [P_EDGE_SCROLL] = {"edge_scroll", 0, PATCH_COMFORT},
@@ -50,6 +65,18 @@ static const PatchDef patch_defs[P_COUNT] = {
     [P_AUTOSAVE] = {"autosave", 1, PATCH_COMFORT},
     /* crisp pixel-art / sharp bilinear scaling on Retina displays (runtime/video.c, ddraw.c) */
     [P_SHARP_SCALING] = {"sharp_scaling", 1, PATCH_COMFORT},
+    /* unblock farmers, foresters, vintners & rice farmers when idle carriers stand on work tiles (patches/s3_modern.c) */
+    [P_UNBLOCK_WORKERS] = {"unblock_workers", 1, PATCH_COMFORT},
+    /* auto-recenter woodcutters, foresters & waterworks toward closest valid work tiles (patches/s3_modern.c) */
+    [P_SMART_WORK_AREA] = {"smart_work_area", 1, PATCH_COMFORT},
+    /* construction site digger/builder limits & priority hotkeys (patches/s3_modern.c) */
+    [P_CONSTRUCTION_QOL] = {"construction_qol", 1, PATCH_COMFORT},
+    /* prioritize hungry / user-marked mines for food delivery (patches/s3_modern.c) */
+    [P_MINE_PRIORITY] = {"mine_priority", 1, PATCH_COMFORT},
+    /* house idle-settler gathering point hotkey (G on selected house) (patches/s3_modern.c) */
+    [P_HOUSE_GATHER] = {"house_gather", 1, PATCH_COMFORT},
+    /* markets & landing places pull from production buildings only, not storages (patches/s3_modern.c) */
+    [P_MARKET_PROD_ONLY] = {"market_prod_only", 1, PATCH_COMFORT},
 };
 
 /* Display resolution and window mode (0 = automatic widescreen width x 768) */
@@ -70,6 +97,9 @@ enum { DISPLAY_FULLSCREEN, DISPLAY_BORDERLESS, DISPLAY_WINDOW };
 #define SET_AUTOSAVE_MINUTES "autosave_minutes"
 /* Save slot (1..8, default 8) used for autosave / quicksave */
 #define SET_AUTOSAVE_SLOT "autosave_slot"
+/* Default max diggers/builders per construction site (0 = unlimited, 1..8) */
+#define SET_MAX_DIGGERS "max_diggers"
+#define SET_MAX_BUILDERS "max_builders"
 
 /* Graphics driver option (retained for compatibility with gpu.c) */
 #define SET_GPU_DRIVER "gpu_driver"

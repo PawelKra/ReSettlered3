@@ -35,7 +35,24 @@ static SDL_Texture *gpu_view;           /* last_gpu wrapped for the renderer */
 static GpuTex *gpu_view_of;
 
 static bool (*key_hook)(int scancode, uint16_t mod, bool down);
+static void (*click_hook)(int button, bool down, int gx, int gy);
 static float pan_acc_x, pan_acc_y;
+static float pinch_zoom_acc;
+static float map_zoom = 1.0f;
+static bool in_game_map;
+#define S3_SIDEBAR_W 216
+#define S3_MINIMAP_TOP_X 328
+#define S3_MINIMAP_BOT_Y 224
+
+static bool is_fixed_hud_xy(int x, int y)
+{
+    if (x < S3_SIDEBAR_W)
+        return true;
+    /* Slanted parallelogram minimap overhang in top-left (328,0) -> (216,224) */
+    if (y >= 0 && y < S3_MINIMAP_BOT_Y && x < S3_MINIMAP_TOP_X - y / 2)
+        return true;
+    return false;
+}
 static char toast_text[128];
 static uint64_t toast_until_us;
 static char title_suffix[48];
@@ -44,6 +61,98 @@ void options_ui_render(SDL_Renderer *renderer, int view_w, int view_h);
 void video_set_key_hook(bool (*hook)(int scancode, uint16_t mod, bool down))
 {
     key_hook = hook;
+}
+
+void video_set_click_hook(void (*hook)(int button, bool down, int gx, int gy))
+{
+    click_hook = hook;
+}
+
+static bool map_zoom_active(void)
+{
+    return in_game_map && mode_h >= 768 && mode_w > S3_SIDEBAR_W + 64 && map_zoom > 1.001f;
+}
+
+static void map_zoom_src_rect(float *sx, float *sy, float *sw, float *sh)
+{
+    float mw = (float)(mode_w - S3_SIDEBAR_W);
+    float mh = (float)mode_h;
+    *sw = mw / map_zoom;
+    *sh = mh / map_zoom;
+    *sx = (float)S3_SIDEBAR_W + (mw - *sw) * 0.5f;
+    *sy = (mh - *sh) * 0.5f;
+}
+
+static void host_to_guest_xy(int hx, int hy, int *gx, int *gy)
+{
+    if (!map_zoom_active() || is_fixed_hud_xy(hx, hy)) {
+        *gx = hx;
+        *gy = hy;
+        return;
+    }
+    float sx, sy, sw, sh;
+    map_zoom_src_rect(&sx, &sy, &sw, &sh);
+    float mw = (float)(mode_w - S3_SIDEBAR_W);
+    float mh = (float)mode_h;
+    int x = (int)(sx + ((float)(hx - S3_SIDEBAR_W) * sw / mw) + 0.5f);
+    int y = (int)(sy + ((float)hy * sh / mh) + 0.5f);
+    if (x < S3_SIDEBAR_W) x = S3_SIDEBAR_W;
+    if (x >= mode_w) x = mode_w - 1;
+    if (y < 0) y = 0;
+    if (y >= mode_h) y = mode_h - 1;
+    *gx = x;
+    *gy = y;
+}
+
+static void guest_to_host_xy(int gx, int gy, float *hx, float *hy)
+{
+    if (!map_zoom_active() || is_fixed_hud_xy(gx, gy)) {
+        *hx = (float)gx;
+        *hy = (float)gy;
+        return;
+    }
+    float sx, sy, sw, sh;
+    map_zoom_src_rect(&sx, &sy, &sw, &sh);
+    float mw = (float)(mode_w - S3_SIDEBAR_W);
+    float mh = (float)mode_h;
+    *hx = (float)S3_SIDEBAR_W + ((float)gx - sx) * mw / sw;
+    *hy = ((float)gy - sy) * mh / sh;
+}
+
+void video_set_map_zoom(float zoom)
+{
+    if (zoom < 1.0f) zoom = 1.0f;
+    if (zoom > 2.5f) zoom = 2.5f;
+    if (zoom < 1.01f) zoom = 1.0f;
+    if (zoom == map_zoom)
+        return;
+    map_zoom = zoom;
+    video_redraw();
+}
+
+float video_get_map_zoom(void)
+{
+    return map_zoom;
+}
+
+void video_set_in_game_map(bool active)
+{
+    if (in_game_map == active)
+        return;
+    in_game_map = active;
+    if (!active && map_zoom != 1.0f) {
+        map_zoom = 1.0f;
+        pinch_zoom_acc = 0.0f;
+    }
+}
+
+bool video_take_pinch_zoom(float *delta)
+{
+    if (pinch_zoom_acc == 0.0f)
+        return false;
+    *delta = pinch_zoom_acc;
+    pinch_zoom_acc = 0.0f;
+    return true;
 }
 
 void video_toast(const char *fmt, ...)
@@ -529,9 +638,35 @@ static void draw_frame(SDL_Texture *t)
     SDL_FRect at = {pad.x, pad.y - lift, (float)mode_w, (float)mode_h};
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
+    if (!t)
+        return;
+    if (t == texture && map_zoom_active()) {
+        /* 1. Zoomed map viewport */
+        float sx, sy, sw, sh;
+        map_zoom_src_rect(&sx, &sy, &sw, &sh);
+        SDL_FRect mp_src = {sx, sy, sw, sh};
+        SDL_FRect mp_dst = {pad.x + (float)S3_SIDEBAR_W, pad.y - lift, (float)(mode_w - S3_SIDEBAR_W), (float)mode_h};
+        SDL_RenderTexture(renderer, t, &mp_src, &mp_dst);
+        /* 2. Fixed 1:1 sidebar (0..216) */
+        SDL_FRect sb_src = {0.0f, 0.0f, (float)S3_SIDEBAR_W, (float)tex_h};
+        SDL_FRect sb_dst = {pad.x, pad.y - lift, (float)S3_SIDEBAR_W, (float)mode_h};
+        SDL_RenderTexture(renderer, t, &sb_src, &sb_dst);
+        /* 3. Fixed 1:1 slanted parallelogram minimap overhang triangle (216,0)-(328,0)-(216,224) */
+        float tw = 0.0f, th = 0.0f;
+        if (SDL_GetTextureSize(t, &tw, &th) && tw > 0.0f && th > 0.0f) {
+            SDL_FColor white = {1.0f, 1.0f, 1.0f, 1.0f};
+            float ox = pad.x, oy = pad.y - lift;
+            SDL_Vertex verts[3] = {
+                {{ox + (float)S3_SIDEBAR_W, oy}, white, {(float)S3_SIDEBAR_W / tw, 0.0f}},
+                {{ox + (float)S3_MINIMAP_TOP_X, oy}, white, {(float)S3_MINIMAP_TOP_X / tw, 0.0f}},
+                {{ox + (float)S3_SIDEBAR_W, oy + (float)S3_MINIMAP_BOT_Y}, white, {(float)S3_SIDEBAR_W / tw, (float)S3_MINIMAP_BOT_Y / th}},
+            };
+            SDL_RenderGeometry(renderer, t, verts, 3, NULL, 0);
+        }
+        return;
+    }
     SDL_FRect part = {0, 0, (float)tex_w, (float)tex_h};
-    if (t)
-        SDL_RenderTexture(renderer, t, t == texture ? &part : NULL, &at);
+    SDL_RenderTexture(renderer, t, t == texture ? &part : NULL, &at);
 }
 
 #ifdef __ANDROID__
@@ -1073,11 +1208,12 @@ void video_warp_mouse(int x, int y)
 {
     if (!window || !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS))
         return;
-    float wx, wy;
-    if (SDL_RenderCoordinatesToWindow(renderer, (float)x + pad.x + 0.5f, (float)y + pad.y + 0.5f, &wx, &wy)) {
+    float hx, hy, wx, wy;
+    guest_to_host_xy(x, y, &hx, &hy);
+    if (SDL_RenderCoordinatesToWindow(renderer, hx + pad.x + 0.5f, hy + pad.y + 0.5f, &wx, &wy)) {
         warp_ignore = true;
-        warp_target_x = x;
-        warp_target_y = y;
+        warp_target_x = (int)(hx + 0.5f);
+        warp_target_y = (int)(hy + 0.5f);
         warp_until_us = host_time_us() + 100000;
         SDL_WarpMouseInWindow(window, wx, wy);
     }
@@ -1085,7 +1221,9 @@ void video_warp_mouse(int x, int y)
 
 void video_unpin_mouse(int x, int y)
 {
-    if (abs(last_host_mx - x) > 2 || abs(last_host_my - y) > 2)
+    float hx, hy;
+    guest_to_host_xy(x, y, &hx, &hy);
+    if (abs(last_host_mx - (int)(hx + 0.5f)) > 2 || abs(last_host_my - (int)(hy + 0.5f)) > 2)
         video_warp_mouse(x, y);
 }
 
@@ -1212,15 +1350,18 @@ void video_pump(void)
                 }
             }
             if (!from_warp) {
-                di_rel_x += e.motion.xrel;
-                di_rel_y += e.motion.yrel;
+                float zscale = map_zoom_active() ? (1.0f / map_zoom) : 1.0f;
+                di_rel_x += e.motion.xrel * zscale;
+                di_rel_y += e.motion.yrel * zscale;
                 int dx = (int)di_rel_x, dy = (int)di_rel_y;
                 di_rel_x -= (float)dx;
                 di_rel_y -= (float)dy;
                 if (dx || dy)
                     dinput_mouse_delta(dx, dy);
             }
-            window_mouse_move(mx, my);
+            int gx, gy;
+            host_to_guest_xy(mx, my, &gx, &gy);
+            window_mouse_move(gx, gy);
             break;
         }
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -1234,15 +1375,27 @@ void video_pump(void)
             last_host_mx = mx;
             last_host_my = my;
             di_rel_x = di_rel_y = 0.0f;
-            if (options_ui_handle_mouse_button(b, e.type == SDL_EVENT_MOUSE_BUTTON_DOWN, mx, my, mode_w, mode_h))
+            bool down = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            if (options_ui_handle_mouse_button(b, down, mx, my, mode_w, mode_h))
                 break;
-            window_mouse_move(mx, my);
-            window_mouse_button(b, e.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+            int gx, gy;
+            host_to_guest_xy(mx, my, &gx, &gy);
+            window_mouse_move(gx, gy);
+            window_mouse_button(b, down);
+            if (click_hook && b >= 0)
+                click_hook(b, down, gx, gy);
             break;
         }
         case SDL_EVENT_MOUSE_WHEEL: {
             if (options_ui_is_open())
                 break;
+            SDL_Keymod mods = SDL_GetModState();
+            bool zoom_mod = (mods & (SDL_KMOD_GUI | SDL_KMOD_CTRL)) != 0;
+            if (in_game_map && patch_on(P_MAP_ZOOM) && (zoom_mod || !patch_on(P_TWO_FINGER_PAN))) {
+                float wy = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+                pinch_zoom_acc += wy * 0.12f;
+                break;
+            }
             if (patch_on(P_TWO_FINGER_PAN)) {
                 /* SDL3 wheel x is positive right, y is positive up (away from user);
                  * on macOS Natural Scrolling, dragging fingers right yields x < 0 (viewport left)
@@ -1260,6 +1413,12 @@ void video_pump(void)
             }
             break;
         }
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+        case SDL_EVENT_PINCH_UPDATE:
+            if (!options_ui_is_open() && in_game_map && patch_on(P_MAP_ZOOM) && e.pinch.scale > 0.0f)
+                pinch_zoom_acc += (e.pinch.scale - 1.0f);
+            break;
+#endif
         default:
             break;
         }
@@ -1311,11 +1470,31 @@ void video_save_screenshot(void)
     fwrite(hdr, 1, sizeof hdr, f);
     uint16_t *shot_buf = last_frame;
     uint16_t *overlay_copy = NULL;
-    if (options_ui_is_open()) {
+    if (options_ui_is_open() || (map_zoom_active() && last_w == mode_w && last_h == mode_h)) {
         overlay_copy = malloc((size_t)last_w * (size_t)last_h * 2);
         if (overlay_copy) {
             memcpy(overlay_copy, last_frame, (size_t)last_w * (size_t)last_h * 2);
-            options_ui_composite_rgb565(overlay_copy, last_w, last_h);
+            if (map_zoom_active() && last_w == mode_w && last_h == mode_h) {
+                float sx, sy, sw, sh;
+                map_zoom_src_rect(&sx, &sy, &sw, &sh);
+                float mw = (float)(last_w - S3_SIDEBAR_W);
+                float mh = (float)last_h;
+                for (int y = 0; y < last_h; y++) {
+                    int src_y = (int)(sy + ((float)y * sh / mh));
+                    if (src_y < 0) src_y = 0;
+                    if (src_y >= last_h) src_y = last_h - 1;
+                    for (int x = S3_SIDEBAR_W; x < last_w; x++) {
+                        if (is_fixed_hud_xy(x, y))
+                            continue;
+                        int src_x = (int)(sx + ((float)(x - S3_SIDEBAR_W) * sw / mw));
+                        if (src_x < S3_SIDEBAR_W) src_x = S3_SIDEBAR_W;
+                        if (src_x >= last_w) src_x = last_w - 1;
+                        overlay_copy[(size_t)y * last_w + x] = last_frame[(size_t)src_y * last_w + src_x];
+                    }
+                }
+            }
+            if (options_ui_is_open())
+                options_ui_composite_rgb565(overlay_copy, last_w, last_h);
             shot_buf = overlay_copy;
         }
     }

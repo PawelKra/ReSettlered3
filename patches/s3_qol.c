@@ -1,11 +1,17 @@
-/* The Settlers III quality-of-life patches:
+/* The Settlers III quality-of-life & modern controls patches:
+ * - Smooth Map Zoom (pinch, Cmd+wheel, +/-/Cmd+0) with fixed crisp 216px sidebar (map_zoom)
  * - Two-finger touchpad map panning (two_finger_pan, pan_speed)
+ * - Smooth WASD camera panning, auto-disabled while typing (wasd_pan)
+ * - Settlers IV-style controls: double-click select same type, X select soldiers,
+ *   H jump to HQ/towers, Space jump to last alert (s4_controls)
  * - Optional screen-edge scrolling without disabling RMB drag (edge_scroll)
  * - Live CD music volume hotkeys (Cmd+- / Cmd+= / Cmd+Shift+M)
  * - Smooth 1x / 2x / 3x / 4x game speed via tick-timer scaling (fast_forward, [/]/\)
  * - Periodic single-player autosave & Cmd+S quicksave (autosave, autosave_minutes, autosave_slot) */
 #include <SDL3/SDL.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "host.h"
@@ -15,6 +21,7 @@
 
 #define BASE_TICK_MS 64u
 #define TICKS_PER_MIN 882u /* 0x372, matching S3's own F12 1-minute skip */
+#define S3_SIDEBAR_W 216
 
 static uint32_t call_thiscall_0(uint32_t addr, uint32_t this_ptr)
 {
@@ -57,7 +64,10 @@ static uint32_t call_thiscall_2(uint32_t addr, uint32_t this_ptr, uint32_t a0, u
 
 static float pan_rem_x, pan_rem_y;
 static uint64_t edge_last_us;
+static uint64_t wasd_last_us;
 static uint64_t in_game_last_us;
+static bool can_pan_live;
+static bool wasd_held[4]; /* W, A, S, D */
 
 static int prev_music_vol = 45;
 static int game_speed = 1;
@@ -67,6 +77,18 @@ static bool applying_speed;
 static uint32_t last_world;
 static uint32_t last_autosave_tick;
 static bool quicksave_requested;
+
+/* S4 controls state */
+static uint64_t last_lclick_us;
+static int last_lclick_x, last_lclick_y;
+static bool dblclick_expand_req;
+static bool select_soldiers_req;
+static bool jump_home_req;
+static bool jump_event_req;
+static int home_cycle_idx;
+static uint32_t last_event_world;
+static uint32_t last_event_c0, last_event_c1;
+static bool has_last_event;
 
 static void update_speed_title(int spd)
 {
@@ -96,14 +118,52 @@ static void apply_camera_pan(uint32_t world, int px, int py)
     WD(world + 0x2d264, 0);
 }
 
+static void center_camera_on_tile(uint32_t world, uint32_t c0, uint32_t c1)
+{
+    call_thiscall_2(0x0051b560u, world, c0, c1);
+    WD(world + 0x2d264, 0);
+}
+
+static void adjust_map_zoom(float next, bool show_toast)
+{
+    if (!patch_on(P_MAP_ZOOM))
+        next = 1.0f;
+    if (next < 1.0f) next = 1.0f;
+    if (next > 2.5f) next = 2.5f;
+    if (next < 1.02f) next = 1.0f;
+    float prev = video_get_map_zoom();
+    if (fabsf(next - prev) < 0.005f)
+        return;
+    video_set_map_zoom(next);
+    if (show_toast)
+        video_toast("Zoom: %d%%", (int)(next * 100.0f + 0.5f));
+}
+
 static void handle_pan_and_edge(uint32_t game_ui, uint32_t world)
 {
     bool can_pan = world != 0 && RD(game_ui + 0x220) == 0 && RB(0x7deb55) == 0 && RB(0x7a800b) == 0;
+    can_pan_live = can_pan;
+    if (!can_pan)
+        memset(wasd_held, 0, sizeof wasd_held);
 
     /* Always keep S3's ScrollMode at 0 so RMB-drag camera panning stays enabled;
      * edge_scroll=1 is handled cleanly below without disabling RMB drag. */
     if (!patch_on(P_EDGE_SCROLL) && RD(0x7dfd80) != 0)
         WD(0x7dfd80, 0);
+
+    float zdelta = 0.0f;
+    if (video_take_pinch_zoom(&zdelta)) {
+        if (can_pan && patch_on(P_MAP_ZOOM)) {
+            float cur = video_get_map_zoom();
+            float next = cur * (1.0f + zdelta);
+            adjust_map_zoom(next, true);
+        }
+    }
+    if (!patch_on(P_MAP_ZOOM) && video_get_map_zoom() > 1.001f)
+        video_set_map_zoom(1.0f);
+
+    float zdiv = video_get_map_zoom();
+    if (zdiv < 1.0f) zdiv = 1.0f;
 
     float dx = 0.0f, dy = 0.0f;
     if (video_take_pan(&dx, &dy)) {
@@ -111,7 +171,7 @@ static void handle_pan_and_edge(uint32_t game_ui, uint32_t world)
             int pct = settings_get(SET_PAN_SPEED, 100);
             if (pct < 10) pct = 10;
             if (pct > 500) pct = 500;
-            float scale = 40.0f * ((float)pct / 100.0f);
+            float scale = (40.0f * ((float)pct / 100.0f)) / zdiv;
             pan_rem_x += dx * scale;
             pan_rem_y += dy * scale;
             int px = (int)pan_rem_x;
@@ -122,6 +182,34 @@ static void handle_pan_and_edge(uint32_t game_ui, uint32_t world)
         } else {
             pan_rem_x = pan_rem_y = 0.0f;
         }
+    }
+
+    /* Smooth WASD camera panning */
+    if (can_pan && patch_on(P_WASD_PAN) && (wasd_held[0] || wasd_held[1] || wasd_held[2] || wasd_held[3])) {
+        uint64_t now = host_time_us();
+        if (!wasd_last_us)
+            wasd_last_us = now;
+        uint64_t dt_us = now - wasd_last_us;
+        if (dt_us > 100000)
+            dt_us = 16000;
+        if (dt_us >= 8000) {
+            wasd_last_us = now;
+            int pct = settings_get(SET_PAN_SPEED, 100);
+            if (pct < 10) pct = 10;
+            if (pct > 500) pct = 500;
+            float vx = (wasd_held[3] ? 1.0f : 0.0f) - (wasd_held[1] ? 1.0f : 0.0f);
+            float vy = (wasd_held[2] ? 1.0f : 0.0f) - (wasd_held[0] ? 1.0f : 0.0f);
+            if (vx != 0.0f && vy != 0.0f) {
+                vx *= 0.70710678f;
+                vy *= 0.70710678f;
+            }
+            float px_per_sec = (640.0f * ((float)pct / 100.0f)) / zdiv;
+            int px = (int)lroundf(vx * px_per_sec * ((float)dt_us / 1000000.0f));
+            int py = (int)lroundf(vy * px_per_sec * ((float)dt_us / 1000000.0f));
+            apply_camera_pan(world, px, py);
+        }
+    } else {
+        wasd_last_us = 0;
     }
 
     if (can_pan && patch_on(P_EDGE_SCROLL) && !window_mouse_down(1) && !window_mouse_down(0)) {
@@ -141,7 +229,7 @@ static void handle_pan_and_edge(uint32_t game_ui, uint32_t world)
             int sh = (int32_t)RD(0x730f10);
             int spd = (int32_t)RD(0x7acf84);
             if (spd <= 0) spd = 16;
-            int step = (int)((double)spd * (double)dt_us / 20000.0);
+            int step = (int)((double)spd * (double)dt_us / (20000.0 * (double)zdiv));
             if (step < 1) step = 1;
             int ex = (mx <= 0) ? -step : (sw > 0 && mx >= sw - 1) ? step : 0;
             int ey = (my <= 0) ? -step : (sh > 0 && my >= sh - 1) ? step : 0;
@@ -149,6 +237,185 @@ static void handle_pan_and_edge(uint32_t game_ui, uint32_t world)
         }
     } else {
         edge_last_us = 0;
+    }
+}
+
+/* S4-style controls helpers (executed safely on the guest simulation thread) */
+static void handle_s4_post_tick(uint32_t game_ui, uint32_t world)
+{
+    if (!world || !patch_on(P_S4_CONTROLS)) {
+        dblclick_expand_req = select_soldiers_req = jump_home_req = jump_event_req = false;
+        return;
+    }
+    uint32_t map_size = RD(world + 0x2d2d0);
+    uint32_t local_player = RD(world + 0x2d2d4);
+    if (map_size < 64 || map_size > 1024)
+        return;
+
+    /* 1. Double-click on a unit: expand selection to all nearby friendly units of same class */
+    if (dblclick_expand_req) {
+        dblclick_expand_req = false;
+        uint32_t slot = RD(0x7dfd68);
+        if (slot < 10) {
+            uint16_t cnt = RW(0x7ad620u + slot * 2u);
+            if (cnt == 1) {
+                uint32_t arr_base = 0x7ad634u + slot * 200u;
+                uint16_t sid0 = RW(arr_base);
+                uint32_t max_s = RD(world + 0x12a5e5c);
+                if (sid0 >= 1 && sid0 <= max_s) {
+                    uint32_t s0 = world + 0x12a5e60u + (uint32_t)sid0 * 64u;
+                    uint8_t stype = RB(s0 + 1);
+                    uint32_t cls = stype < 64 ? RD(0x658f64u + (uint32_t)stype * 4u) : 0;
+                    if (RB(s0) == (uint8_t)local_player && cls > 0) {
+                        uint32_t c0 = RW(s0 + 4);
+                        uint32_t c1 = RW(s0 + 6);
+                        uint32_t count = 1;
+                        /* Scan spiral around clicked unit (~radius 32 tiles, matching S3 Shift-click!) */
+                        for (uint32_t i = 0; i < 3000 && count < 100; i++) {
+                            int32_t tc0 = (int32_t)c0 + (int32_t)RD(world + 0x110a588u + i * 8u);
+                            int32_t tc1 = (int32_t)c1 + (int32_t)RD(world + 0x110a58cu + i * 8u);
+                            if (tc0 < 0 || tc1 < 0 || (uint32_t)tc0 >= map_size || (uint32_t)tc1 >= map_size)
+                                continue;
+                            uint32_t tidx = (uint32_t)tc0 * 768u + (uint32_t)tc1;
+                            uint16_t sid = RW(world + tidx * 24u + 0x67444u);
+                            if (!sid || sid == sid0 || sid > max_s)
+                                continue;
+                            uint32_t sp = world + 0x12a5e60u + (uint32_t)sid * 64u;
+                            if (RB(sp) != (uint8_t)local_player)
+                                continue;
+                            uint8_t t = RB(sp + 1);
+                            if (t >= 64 || RD(0x658f64u + (uint32_t)t * 4u) != cls)
+                                continue;
+                            bool dup = false;
+                            for (uint32_t k = 0; k < count; k++) {
+                                if (RW(arr_base + k * 2u) == sid) {
+                                    dup = true;
+                                    break;
+                                }
+                            }
+                            if (dup)
+                                continue;
+                            WW(arr_base + count * 2u, sid);
+                            call_thiscall_2(0x005428e0u, game_ui, sid, slot);
+                            count++;
+                        }
+                        if (count > 1) {
+                            WW(0x7ad620u + slot * 2u, (uint16_t)count);
+                            WD(0x7ad5f8u + slot * 4u, 1);
+                            WD(game_ui + 0x4c, 1);
+                            WD(0x7dfd6c, 0);
+                            WD(world + 0x2d284, 5);
+                            WD(world + 0x2d298, 0);
+                            video_toast("Selected %u units", count);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* 2. X: Select all visible friendly soldiers around camera center */
+    if (select_soldiers_req) {
+        select_soldiers_req = false;
+        uint32_t slot = RD(0x7dfd68);
+        if (slot >= 10) slot = 0;
+        int32_t cam_x = (int32_t)RD(world + 0x2d25c);
+        int32_t cam_y = (int32_t)RD(world + 0x2d260);
+        int32_t map_w = (int32_t)RD(0x730f18);
+        int32_t map_h = (int32_t)RD(0x730f1c);
+        int32_t cc1 = (cam_y + map_h / 2 - 200) / 9;
+        int32_t cc0 = ((cam_x + map_w / 2) / 8 - (int32_t)map_size - 24 + cc1) / 2;
+        if (cc0 < 0) cc0 = 0;
+        if (cc0 >= (int32_t)map_size) cc0 = (int32_t)map_size - 1;
+        if (cc1 < 0) cc1 = 0;
+        if (cc1 >= (int32_t)map_size) cc1 = (int32_t)map_size - 1;
+
+        uint32_t arr_base = 0x7ad634u + slot * 200u;
+        uint32_t max_s = RD(world + 0x12a5e5c);
+        uint16_t found[100];
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < 4500 && count < 100; i++) {
+            int32_t tc0 = cc0 + (int32_t)RD(world + 0x110a588u + i * 8u);
+            int32_t tc1 = cc1 + (int32_t)RD(world + 0x110a58cu + i * 8u);
+            if (tc0 < 0 || tc1 < 0 || (uint32_t)tc0 >= map_size || (uint32_t)tc1 >= map_size)
+                continue;
+            uint32_t tidx = (uint32_t)tc0 * 768u + (uint32_t)tc1;
+            uint16_t sid = RW(world + tidx * 24u + 0x67444u);
+            if (!sid || sid > max_s)
+                continue;
+            uint32_t sp = world + 0x12a5e60u + (uint32_t)sid * 64u;
+            if (RB(sp) != (uint8_t)local_player)
+                continue;
+            uint8_t t = RB(sp + 1);
+            uint32_t cls = t < 64 ? RD(0x658f64u + (uint32_t)t * 4u) : 0;
+            if (cls < 1 || cls > 9)
+                continue;
+            bool dup = false;
+            for (uint32_t k = 0; k < count; k++) {
+                if (found[k] == sid) { dup = true; break; }
+            }
+            if (!dup)
+                found[count++] = sid;
+        }
+        if (count > 0) {
+            for (uint32_t k = 0; k < count; k++) {
+                WW(arr_base + k * 2u, found[k]);
+                call_thiscall_2(0x005428e0u, game_ui, found[k], slot);
+            }
+            WW(0x7ad620u + slot * 2u, (uint16_t)count);
+            WD(0x7ad5f8u + slot * 4u, 1);
+            WD(game_ui + 0x4c, 1);
+            WD(0x7dfd6c, 0);
+            WD(world + 0x2d284, 5);
+            WD(world + 0x2d298, 0);
+            video_toast("Selected %u soldier%s", count, count == 1 ? "" : "s");
+        } else {
+            video_toast("No soldiers in view");
+        }
+    }
+
+    /* 3. H: Cycle player's towers/castles (or fallback to first player building) */
+    if (jump_home_req) {
+        jump_home_req = false;
+        uint32_t max_b = RD(world + 0x1499e60u);
+        uint32_t candidates[64];
+        int nc = 0;
+        uint32_t fallback_b = 0;
+        for (uint32_t bid = 1; bid <= max_b && bid < 8000; bid++) {
+            uint32_t bp = world + 0x1499e60u + bid * 58u;
+            if (RB(bp + 4) != (uint8_t)local_player)
+                continue;
+            uint8_t bt = RB(bp + 0x0a);
+            if (!bt || bt == 0xff)
+                continue;
+            if (!fallback_b)
+                fallback_b = bid;
+            if ((bt == 0x0f || bt == 0x10 || bt == 0x12) && nc < 64)
+                candidates[nc++] = bid;
+        }
+        uint32_t pick = 0;
+        if (nc > 0) {
+            pick = candidates[home_cycle_idx % nc];
+            home_cycle_idx = (home_cycle_idx + 1) % nc;
+        } else {
+            pick = fallback_b;
+        }
+        if (pick) {
+            uint32_t bp = world + 0x1499e60u + pick * 58u;
+            center_camera_on_tile(world, RW(bp + 6), RW(bp + 8));
+            video_toast(nc > 1 ? "HQ / Tower (%d/%d)" : "Home", (home_cycle_idx == 0 ? nc : home_cycle_idx), nc);
+        }
+    }
+
+    /* 4. Space: Jump to latest game notification/alert */
+    if (jump_event_req) {
+        jump_event_req = false;
+        if (has_last_event && last_event_world == world) {
+            center_camera_on_tile(world, last_event_c0, last_event_c1);
+            video_toast("Jumped to last event");
+        } else {
+            jump_home_req = true;
+        }
     }
 }
 
@@ -179,6 +446,10 @@ static void handle_autosave(uint32_t game_ui, uint32_t world)
         last_world = world;
         last_autosave_tick = tick;
         quicksave_requested = false;
+        if (world != last_event_world) {
+            has_last_event = false;
+            home_cycle_idx = 0;
+        }
         if (world != 0 && opt.user_dir) {
             int slot = settings_get(SET_AUTOSAVE_SLOT, 8);
             if (slot < 1) slot = 1;
@@ -241,13 +512,50 @@ static void handle_autosave(uint32_t game_ui, uint32_t world)
     }
 }
 
+static void qol_click_hook(int button, bool down, int gx, int gy)
+{
+    if (!down || button != 0 || !can_pan_live || !patch_on(P_S4_CONTROLS))
+        return;
+    if (gx < S3_SIDEBAR_W)
+        return;
+    uint64_t now = host_time_us();
+    if (last_lclick_us && (now - last_lclick_us) <= 350000ULL &&
+        abs(gx - last_lclick_x) <= 10 && abs(gy - last_lclick_y) <= 10) {
+        dblclick_expand_req = true;
+        last_lclick_us = 0;
+    } else {
+        last_lclick_us = now;
+        last_lclick_x = gx;
+        last_lclick_y = gy;
+    }
+}
+
 static bool qol_key_hook(int scancode, uint16_t mod, bool down)
 {
-    if (!down)
-        return false;
     bool cmd = (mod & SDL_KMOD_GUI) != 0;
+    bool ctrl = (mod & SDL_KMOD_CTRL) != 0;
+    bool alt = (mod & SDL_KMOD_ALT) != 0;
     bool shift = (mod & SDL_KMOD_SHIFT) != 0;
     bool in_map = in_game_last_us != 0 && (host_time_us() - in_game_last_us) < 500000ULL;
+
+    /* WASD camera panning key tracking (active only in-game when not typing in chat/dialogs) */
+    if (scancode == SDL_SCANCODE_W || scancode == SDL_SCANCODE_A ||
+        scancode == SDL_SCANCODE_S || scancode == SDL_SCANCODE_D) {
+        int idx = scancode == SDL_SCANCODE_W ? 0 : scancode == SDL_SCANCODE_A ? 1
+                : scancode == SDL_SCANCODE_S ? 2 : 3;
+        if (!down) {
+            bool was = wasd_held[idx];
+            wasd_held[idx] = false;
+            return was;
+        }
+        if (in_map && can_pan_live && patch_on(P_WASD_PAN) && !cmd && !ctrl && !alt) {
+            wasd_held[idx] = true;
+            return true;
+        }
+    }
+
+    if (!down)
+        return false;
 
     /* Live CD music volume controls (always active) */
     if (cmd && (scancode == SDL_SCANCODE_MINUS || scancode == SDL_SCANCODE_KP_MINUS)) {
@@ -281,8 +589,42 @@ static bool qol_key_hook(int scancode, uint16_t mod, bool down)
         return true;
     }
 
+    /* Map Zoom hotkeys (in-game, not typing): =/+ zoom in, - zoom out, Cmd+0 / KP_0 reset 100% */
+    if (in_map && can_pan_live && patch_on(P_MAP_ZOOM)) {
+        if (!cmd && !ctrl && !alt && (scancode == SDL_SCANCODE_EQUALS || scancode == SDL_SCANCODE_KP_PLUS)) {
+            float cur = video_get_map_zoom();
+            adjust_map_zoom(floorf(cur * 4.0f + 0.01f) * 0.25f + 0.25f, true);
+            return true;
+        }
+        if (!cmd && !ctrl && !alt && (scancode == SDL_SCANCODE_MINUS || scancode == SDL_SCANCODE_KP_MINUS)) {
+            float cur = video_get_map_zoom();
+            adjust_map_zoom(ceilf(cur * 4.0f - 0.01f) * 0.25f - 0.25f, true);
+            return true;
+        }
+        if ((cmd && scancode == SDL_SCANCODE_0) || (!cmd && !ctrl && !alt && scancode == SDL_SCANCODE_KP_0)) {
+            adjust_map_zoom(1.0f, true);
+            return true;
+        }
+    }
+
+    /* Settlers IV-style controls hotkeys (in-game, not typing) */
+    if (in_map && can_pan_live && patch_on(P_S4_CONTROLS) && !cmd && !ctrl && !alt) {
+        if (scancode == SDL_SCANCODE_X) {
+            select_soldiers_req = true;
+            return true;
+        }
+        if (scancode == SDL_SCANCODE_H) {
+            jump_home_req = true;
+            return true;
+        }
+        if (scancode == SDL_SCANCODE_SPACE) {
+            jump_event_req = true;
+            return true;
+        }
+    }
+
     /* In-game Fast-Forward hotkeys: ] faster, [ slower, \ reset to 1x */
-    if (in_map && patch_on(P_FAST_FORWARD)) {
+    if (in_map && can_pan_live && patch_on(P_FAST_FORWARD) && !cmd && !ctrl && !alt) {
         if (scancode == SDL_SCANCODE_RIGHTBRACKET) {
             int next = clamp_speed(game_speed + 1);
             game_speed = next;
@@ -333,12 +675,36 @@ static bool qol_key_hook(int scancode, uint16_t mod, bool down)
         return true;
     }
 
+    /* Building / economy micromanagement hotkeys (patches/s3_modern.c) */
+    if (in_map && can_pan_live && s3_modern_handle_key(scancode, mod, down))
+        return true;
+
     return false;
 }
 
 static void s3_qol_init(void)
 {
     video_set_key_hook(qol_key_hook);
+    video_set_click_hook(qol_click_hook);
+}
+
+/* Capture game notifications (World::AddGameNotification) for Space event jump */
+MOD_REPLACE(004fec10)
+{
+    uint32_t world = ECX;
+    uint32_t player = ARG(0);
+    uint32_t c0 = ARG(2);
+    uint32_t c1 = ARG(3);
+    if (world && player == RD(world + 0x2d2d4)) {
+        uint32_t map_size = RD(world + 0x2d2d0);
+        if (c0 < map_size && c1 < map_size) {
+            last_event_world = world;
+            last_event_c0 = c0;
+            last_event_c1 = c1;
+            has_last_event = true;
+        }
+    }
+    MOD_ORIGINAL(004fec10);
 }
 
 /* WaitableTimer SetPeriod: thiscall f_0060d3a0(period_ms).
@@ -457,12 +823,22 @@ MOD_REPLACE(00524fa0)
 {
     uint32_t game_ui = ECX;
     uint32_t world = RD(game_ui + 0x3a0);
-    if (world != 0)
+    video_set_in_game_map(world != 0);
+    if (world != 0) {
         in_game_last_us = host_time_us();
+        static uint32_t zoom_init_world;
+        if (world != zoom_init_world) {
+            zoom_init_world = world;
+            int zpct = settings_get("zoom_level", 100);
+            if (zpct > 100 && patch_on(P_MAP_ZOOM))
+                adjust_map_zoom((float)zpct / 100.0f, false);
+        }
+    }
     handle_pan_and_edge(game_ui, world);
     handle_speed(game_ui);
     handle_autosave(game_ui, world);
     MOD_ORIGINAL(00524fa0);
+    handle_s4_post_tick(game_ui, RD(game_ui + 0x3a0));
 }
 
 MOD("s3_qol", s3_qol_init)

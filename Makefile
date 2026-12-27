@@ -73,7 +73,7 @@ REV := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 BUILD_TIME := $(shell date +%s)
 VERSION_H := $(BUILD)/version.h
 
-.PHONY: all recomp run app clean clean-gen FORCE
+.PHONY: all recomp run app maps clean clean-gen FORCE
 all: $(RECOMP)
 	@$(MAKE) --no-print-directory $(GEN_STAMP)
 	@$(MAKE) --no-print-directory $(BIN)
@@ -136,6 +136,9 @@ run: all
 
 app: all
 	python3 tools/make_app.py $(BIN) $(GAME) "$(BUILD)/ReSettlered III.app"
+
+maps:
+	python3 tools/install_maps.py --dest $(GAME)/Map/User
 
 clean:
 	rm -rf $(BUILD)

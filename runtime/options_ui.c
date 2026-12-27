@@ -11,13 +11,13 @@
 #include "rt.h"
 
 #define PANEL_W 620
-#define PANEL_H 470
+#define PANEL_H 516
 #define UI_SCALE 2
 #define TEX_W (PANEL_W * UI_SCALE)
 #define TEX_H (PANEL_H * UI_SCALE)
 
-enum { TAB_DISPLAY, TAB_AUDIO, TAB_CONTROLS, TAB_GAMEPLAY, TAB_COUNT };
-static const char *const tab_names[TAB_COUNT] = {"Display", "Audio", "Controls", "Gameplay"};
+enum { TAB_DISPLAY, TAB_AUDIO, TAB_CONTROLS, TAB_GAMEPLAY, TAB_MODERN, TAB_COUNT };
+static const char *const tab_names[TAB_COUNT] = {"Display", "Audio", "Controls", "Gameplay", "Modern"};
 
 typedef enum { ITEM_BOOL, ITEM_SLIDER, ITEM_CHOICE } ItemKind;
 
@@ -39,6 +39,7 @@ typedef struct {
 enum {
     ID_DISPLAY_MODE,
     ID_WIDESCREEN,
+    ID_MAP_ZOOM,
     ID_SHARP_SCALING,
     ID_VSYNC,
     ID_SHOW_FPS,
@@ -48,13 +49,22 @@ enum {
     ID_MUTE_UNFOCUSED,
     ID_TWO_FINGER_PAN,
     ID_PAN_SPEED,
+    ID_WASD_PAN,
+    ID_S4_CONTROLS,
     ID_MIDDLE_SCROLL,
     ID_EDGE_SCROLL,
     ID_AUTOSAVE,
     ID_AUTOSAVE_MIN,
     ID_AUTOSAVE_SLOT,
     ID_FAST_FORWARD,
+    ID_SITE_CAP,
     ID_SKIP_INTRO,
+    ID_UNBLOCK_WORKERS,
+    ID_SMART_WORK_AREA,
+    ID_CONSTRUCTION_QOL,
+    ID_MINE_PRIORITY,
+    ID_HOUSE_GATHER,
+    ID_MARKET_PROD_ONLY,
 };
 
 static const char *const disp_mode_labels[] = {"Windowed", "Borderless", "Fullscreen"};
@@ -67,12 +77,17 @@ static const char *const slot_labels[] = {"Slot 1", "Slot 2", "Slot 3", "Slot 4"
                                           "Slot 5", "Slot 6", "Slot 7", "Slot 8"};
 static const int slot_vals[] = {1, 2, 3, 4, 5, 6, 7, 8};
 
+static const char *const cap_labels[] = {"Unlimited", "Max 1", "Max 2", "Max 3", "Max 4", "Max 6", "Max 8"};
+static const int cap_vals[] = {0, 1, 2, 3, 4, 6, 8};
+
 static const OptItem items[] = {
     /* Display */
     {TAB_DISPLAY, ITEM_CHOICE, "Display Mode", "Windowed, borderless desktop, or fullscreen",
      SET_DISPLAY_MODE, DISPLAY_WINDOW, 0, 0, 1, "", disp_mode_labels, disp_mode_vals, 3, ID_DISPLAY_MODE},
     {TAB_DISPLAY, ITEM_BOOL, "Widescreen Gameplay", "Expand 1024x768 map view to match display aspect",
      "widescreen", 1, 0, 1, 1, "", NULL, NULL, 0, ID_WIDESCREEN},
+    {TAB_DISPLAY, ITEM_BOOL, "Map Zoom", "Pinch, Cmd+wheel, or = / - / Cmd+0 with fixed sidebar",
+     "map_zoom", 1, 0, 1, 1, "", NULL, NULL, 0, ID_MAP_ZOOM},
     {TAB_DISPLAY, ITEM_BOOL, "Sharp Pixel Scaling", "Crisp pixel-art upscaling on Retina displays",
      "sharp_scaling", 1, 0, 1, 1, "", NULL, NULL, 0, ID_SHARP_SCALING},
     {TAB_DISPLAY, ITEM_BOOL, "VSync", "Synchronize frame presentation with display refresh",
@@ -93,8 +108,12 @@ static const OptItem items[] = {
     /* Controls */
     {TAB_CONTROLS, ITEM_BOOL, "Two-Finger Touchpad Pan", "Swipe with two fingers on trackpad to scroll map",
      "two_finger_pan", 1, 0, 1, 1, "", NULL, NULL, 0, ID_TWO_FINGER_PAN},
-    {TAB_CONTROLS, ITEM_SLIDER, "Touchpad Pan Speed", "Sensitivity of two-finger trackpad scrolling",
+    {TAB_CONTROLS, ITEM_SLIDER, "Camera Pan Speed", "Sensitivity of touchpad and WASD camera panning",
      SET_PAN_SPEED, 100, 25, 300, 25, "%", NULL, NULL, 0, ID_PAN_SPEED},
+    {TAB_CONTROLS, ITEM_BOOL, "WASD Camera Panning", "Pan map with W/A/S/D (auto-disabled while typing)",
+     "wasd_pan", 1, 0, 1, 1, "", NULL, NULL, 0, ID_WASD_PAN},
+    {TAB_CONTROLS, ITEM_BOOL, "Settlers IV Controls", "Double-click same type, X soldiers, H home, Space event",
+     "s4_controls", 1, 0, 1, 1, "", NULL, NULL, 0, ID_S4_CONTROLS},
     {TAB_CONTROLS, ITEM_BOOL, "Middle-Click Camera Pan", "Drag with middle mouse button to move camera",
      "middle_scroll", 1, 0, 1, 1, "", NULL, NULL, 0, ID_MIDDLE_SCROLL},
     {TAB_CONTROLS, ITEM_BOOL, "Screen-Edge Scrolling", "Scroll map when cursor touches the screen edge",
@@ -109,8 +128,24 @@ static const OptItem items[] = {
      SET_AUTOSAVE_SLOT, 8, 0, 0, 1, "", slot_labels, slot_vals, 8, ID_AUTOSAVE_SLOT},
     {TAB_GAMEPLAY, ITEM_BOOL, "Fast-Forward Hotkeys", "Use [ / ] / \\ keys for smooth 1x to 4x speed",
      "fast_forward", 1, 0, 1, 1, "", NULL, NULL, 0, ID_FAST_FORWARD},
+    {TAB_GAMEPLAY, ITEM_CHOICE, "Default Site Worker Cap", "Global digger/builder cap per site (Shift+1..8 overrides)",
+     SET_MAX_DIGGERS, 0, 0, 0, 1, "", cap_labels, cap_vals, 7, ID_SITE_CAP},
     {TAB_GAMEPLAY, ITEM_BOOL, "Skip Intro Videos", "Jump straight to the Main Menu on launch",
      "skip_intro", 0, 0, 1, 1, "", NULL, NULL, 0, ID_SKIP_INTRO},
+
+    /* Modern (Settlers United-style fixes & economy QoL) */
+    {TAB_MODERN, ITEM_BOOL, "Unblock Farm/Tree Workers", "Nudge idle carriers off farmer, forester, vintner & rice tiles",
+     "unblock_workers", 1, 0, 1, 1, "", NULL, NULL, 0, ID_UNBLOCK_WORKERS},
+    {TAB_MODERN, ITEM_BOOL, "Smart Work Centers", "Auto-recenter woodcutters, foresters & waterworks",
+     "smart_work_area", 1, 0, 1, 1, "", NULL, NULL, 0, ID_SMART_WORK_AREA},
+    {TAB_MODERN, ITEM_BOOL, "Construction Site Helpers", "P priority & Shift+1..8 digger/builder cap on selected site",
+     "construction_qol", 1, 0, 1, 1, "", NULL, NULL, 0, ID_CONSTRUCTION_QOL},
+    {TAB_MODERN, ITEM_BOOL, "Mine Food Priority", "Boost hungry mines; press P on a mine for high priority",
+     "mine_priority", 1, 0, 1, 1, "", NULL, NULL, 0, ID_MINE_PRIORITY},
+    {TAB_MODERN, ITEM_BOOL, "House Gathering Point", "Press G on a house to gather idle carriers nearby",
+     "house_gather", 1, 0, 1, 1, "", NULL, NULL, 0, ID_HOUSE_GATHER},
+    {TAB_MODERN, ITEM_BOOL, "Markets: Production Only", "Skip storages/markets; press P on a market to override",
+     "market_prod_only", 1, 0, 1, 1, "", NULL, NULL, 0, ID_MARKET_PROD_ONLY},
 };
 
 #define NITEMS ((int)(sizeof items / sizeof *items))
@@ -126,7 +161,7 @@ static SDL_Texture *panel_tex;
 static SDL_Renderer *panel_tex_renderer;
 static bool dirty = true;
 
-/* Layout constants in logical panel coordinates (620 x 470) */
+/* Layout constants in logical panel coordinates (620 x 516) */
 #define CLOSE_X 574
 #define CLOSE_Y 16
 #define CLOSE_W 28
@@ -135,26 +170,26 @@ static bool dirty = true;
 #define TAB_X0 20
 #define TAB_Y 58
 #define TAB_H 34
-#define TAB_W 140
-#define TAB_GAP 6
+#define TAB_W 112
+#define TAB_GAP 5
 
 #define CONTENT_X 20
 #define CONTENT_Y 100
 #define CONTENT_W 580
-#define CONTENT_H 302
-#define ROW_H 58
-#define ROW_TOP (CONTENT_Y + 6)
+#define CONTENT_H 348
+#define ROW_H 55
+#define ROW_TOP (CONTENT_Y + 8)
 
 #define CTRL_X 352
 #define CTRL_W 232
 
 #define RESET_X 356
-#define RESET_Y 416
+#define RESET_Y 462
 #define RESET_W 132
 #define RESET_H 36
 
 #define DONE_X 498
-#define DONE_Y 416
+#define DONE_Y 462
 #define DONE_W 102
 #define DONE_H 36
 
@@ -216,6 +251,18 @@ static void item_apply(const OptItem *it, int val)
     case ID_WIDESCREEN:
         widescreen_refresh();
         snprintf(status_note, sizeof status_note, "Widescreen applies when starting or loading a match");
+        break;
+    case ID_MAP_ZOOM:
+        if (!val)
+            video_set_map_zoom(1.0f);
+        snprintf(status_note, sizeof status_note, "Map zoom %s", val ? "enabled" : "disabled");
+        break;
+    case ID_SITE_CAP:
+        settings_set(SET_MAX_BUILDERS, val);
+        if (val == 0)
+            snprintf(status_note, sizeof status_note, "Default site digger/builder limit: Unlimited");
+        else
+            snprintf(status_note, sizeof status_note, "Default site limit: max %d diggers/builders", val);
         break;
     case ID_SHARP_SCALING:
         video_apply_scaling();
@@ -537,20 +584,16 @@ static void render_panel_rgba(void)
         }
     }
 
-    /* Helpful shortcut hint bar at bottom of tabs with 4 rows */
+    /* Helpful shortcut hint bar at bottom of Audio tab (4 rows) */
     if (active_tab == TAB_AUDIO) {
         draw_text_shadow(CONTENT_X + 16, CONTENT_Y + CONTENT_H - 34,
                          "Shortcuts: Cmd+- / Cmd+= adjusts music volume  |  Cmd+Shift+M mutes music",
-                         12, false, argb32(255, 168, 188, 210));
-    } else if (active_tab == TAB_CONTROLS) {
-        draw_text_shadow(CONTENT_X + 16, CONTENT_Y + CONTENT_H - 34,
-                         "Shortcuts: Right-drag or two-finger swipe pans  |  Cmd+F fullscreen  |  Cmd+, options",
                          12, false, argb32(255, 168, 188, 210));
     }
 
     /* Footer note + Reset + Done buttons */
     const char *note = status_note[0] ? status_note : "Saved automatically  |  Press Cmd+, anytime";
-    draw_text_shadow(22, 427, note, 12, false,
+    draw_text_shadow(22, 473, note, 12, false,
                      status_note[0] ? argb32(255, 245, 212, 118) : argb32(255, 164, 184, 206));
 
     bool reset_hov = pt_in(hover_x, hover_y, RESET_X, RESET_Y, RESET_W, RESET_H);
