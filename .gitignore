@@ -1,0 +1,15 @@
+# Build outputs and generated C code from the player's game files
+build/
+gen/
+
+# Never commit copyrighted game files, installers, logs, or screenshots
+game_installers/
+game_data/
+orig*/
+*.exe
+*.dll
+*.bin
+*.bmp
+*.wav
+*.log
+.DS_Store

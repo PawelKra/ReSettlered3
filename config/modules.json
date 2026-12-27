@@ -1,0 +1,6 @@
+{
+  "notes": "Modules of The Settlers III Ultimate Collection (GOG 1.60 v3) to translate.",
+  "modules": [
+    {"file": "S3.EXE", "config": "s3-gog-1.60.json"}
+  ]
+}
