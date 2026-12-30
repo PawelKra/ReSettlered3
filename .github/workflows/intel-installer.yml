@@ -1,0 +1,62 @@
+name: Build Intel macOS Installer DMG
+
+on:
+  push:
+    branches: [ intel-macos ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-intel-dmg:
+    runs-on: macos-15-intel
+    timeout-minutes: 350
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies via Homebrew
+        run: |
+          uname -m
+          sw_vers
+          brew update
+          brew install pkg-config sdl3 libvorbis ffmpeg freetype innoextract
+
+      - name: Build recompiler, runtime and host smoke test
+        run: |
+          make recomp
+          make build/libresettlered3_rt.a build/libprobe
+          cc -std=gnu11 -Wall -Iruntime -Icommon tests/host_smoke.c \
+            build/rt/runtime/host_posix.o -o build/host_smoke
+          ./build/host_smoke
+
+      - name: Build Install ReSettlered III.app and DMG
+        run: |
+          make dmg
+          mv build/ReSettlered-III-Installer.dmg build/ReSettlered-III-Installer-x86_64.dmg
+
+      - name: Check that everything in the installer runs on Intel
+        run: |
+          RES="build/Install ReSettlered III.app/Contents/Resources"
+          BAD=0
+          while IFS= read -r -d '' f; do
+            if file -b "$f" | grep -q 'Mach-O' && ! lipo -archs "$f" | grep -qw x86_64; then
+              echo "not x86_64: $f"; BAD=1
+            fi
+          done < <(find "build/Install ReSettlered III.app" -type f -print0)
+          [ "$BAD" = 0 ]
+          "$RES/tools/innoextract" --version
+          codesign --verify --deep "build/Install ReSettlered III.app"
+          echo "Minimum macOS of the bundled libraries:"
+          for f in "$RES"/frameworks/*.dylib; do vtool -show-build "$f" | awk '/minos|version 1/{print $2}'; done | sort | uniq -c
+          cd build
+          shasum -a 256 ReSettlered-III-Installer-x86_64.dmg | tee ReSettlered-III-Installer-x86_64.dmg.sha256
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReSettlered-III-Installer-x86_64-dmg
+          path: |
+            build/ReSettlered-III-Installer-x86_64.dmg
+            build/ReSettlered-III-Installer-x86_64.dmg.sha256

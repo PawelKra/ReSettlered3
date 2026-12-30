@@ -12,6 +12,7 @@ import argparse
 import glob
 import hashlib
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,9 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import bundle_dylibs  # noqa: E402
 import make_app       # noqa: E402
+
+# Build for the host: arm64 on Apple Silicon, x86_64 on Intel Macs.
+SWIFT_TARGET = f"{platform.machine()}-apple-macosx14.0"
 
 FORBIDDEN_FILENAMES = (
     "s3.exe",
@@ -141,7 +145,7 @@ def build_installer_icon(swiftc: str, sdk: str, out_icns: Path) -> None:
             [
                 swiftc, "-O",
                 "-sdk", sdk,
-                "-target", "arm64-apple-macosx14.0",
+                "-target", SWIFT_TARGET,
                 str(icon_src),
                 "-o", icon_bin,
             ],
@@ -204,7 +208,7 @@ def build_installer_app(
         [
             swiftc, "-O",
             "-sdk", sdk,
-            "-target", "arm64-apple-macosx14.0",
+            "-target", SWIFT_TARGET,
             "-parse-as-library",
             str(gui_src),
             "-o", str(gui_bin),
